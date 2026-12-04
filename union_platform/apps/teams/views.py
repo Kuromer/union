@@ -1,0 +1,290 @@
+from django.http import Http404
+from django.utils import timezone
+from rest_framework import viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
+from apps.accounts.models import HRAssignment, User
+from common.mixins import AuditedViewSetMixin
+from .models import Team
+from .serializers import TeamSerializer
+
+
+class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
+    queryset = Team.objects.all()
+    serializer_class = TeamSerializer
+    permission_map = {
+        "list": "team.view",
+        "retrieve": "team.view",
+        "details": "team.view",
+        "assign_member": "user.edit",
+        "create": "team.manage",
+        "update": "team.manage",
+        "partial_update": "team.manage",
+        "destroy": "team.manage",
+    }
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+    filterset_fields = ["is_active", "code"]
+    search_fields = ["name", "code"]
+    ordering_fields = ["code", "name", "created_at"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = getattr(self.request, "user", None)
+        if getattr(user, "role", None) == User.Role.PRESIDENT and self.request.query_params.get("include_inactive") == "true":
+            return qs
+        return qs.filter(is_active=True)
+
+    @action(detail=True, methods=["post"], url_path="assign-member")
+    def assign_member(self, request, pk=None):
+        """
+        Assign an existing platform user to this team with a chosen role.
+        Completely strips all permissions, groups, HR assignments, and unstarted tasks
+        bound to their previous role/team so they hold ONLY the new role's access.
+        """
+        from django.db import transaction
+        from rest_framework import status
+        from apps.audit.services import log_action
+        from apps.tasks.models import TaskAssignment
+
+        team = self.get_object()
+        user_id = request.data.get("user_id")
+        new_role = request.data.get("role")
+
+        if not user_id or not new_role:
+            return Response(
+                {"code": "VALIDATION_ERROR", "detail": "يجب تحديد المستخدم والدور الجديد."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        allowed_team_roles = {
+            User.Role.MEMBER,
+            User.Role.VICE,
+            User.Role.CONSULTANT,
+            User.Role.HEAD,
+            User.Role.HR_MONITOR,
+            User.Role.HEAD_HR,
+        }
+        if new_role not in allowed_team_roles:
+            return Response(
+                {"code": "VALIDATION_ERROR", "detail": "الدور المختار غير صالح داخل التيم."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        target = User.objects.filter(pk=user_id).select_related("team").first()
+        if not target:
+            return Response({"code": "NOT_FOUND", "detail": "المستخدم غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        if target.pk == request.user.pk or target.role == User.Role.PRESIDENT:
+            return Response(
+                {"code": "VALIDATION_ERROR", "detail": "لا يمكن نقل رئيس الاتحاد أو تغيير صلاحيات حسابك من هنا."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            old_role = target.role
+            old_team_id = target.team_id
+            old_team_code = target.team.code if target.team else None
+
+            # Strip all bindings from previous role and old team
+            target.groups.clear()
+            target.user_permissions.clear()
+            HRAssignment.objects.filter(hr_user=target).delete()
+            if old_team_id and old_team_id != team.id:
+                TaskAssignment.objects.filter(
+                    assignee=target,
+                    task__team_id=old_team_id,
+                    status=TaskAssignment.Status.NEW,
+                ).delete()
+
+            target.role = new_role
+            target.team = team
+            target.save(update_fields=["role", "team", "updated_at"])
+
+            log_action(
+                actor=request.user,
+                action="UPDATE",
+                model="accounts.User",
+                object_id=target.pk,
+                changes={
+                    "role": {"old": old_role, "new": new_role},
+                    "team": {"old": old_team_code, "new": team.code},
+                    "stripped_old_role_bindings": True,
+                },
+                request=request,
+            )
+
+        return Response(
+            {
+                "id": str(target.id),
+                "full_name": target.full_name,
+                "role": target.role,
+                "role_display": target.get_role_display(),
+                "team": str(team.id),
+                "team_code": team.code,
+            }
+        )
+
+    @action(detail=True, methods=["get"])
+    def details(self, request, pk=None):
+        from apps.attendance.models import AttendanceRecord
+        from apps.attendance.services import get_unexcused_count_since_reset
+        from apps.events.models import Event
+        from apps.meetings.models import Meeting
+        from apps.scoring.models import ScoringPeriod
+        from apps.scoring.services import ensure_current_scoring_period
+        from apps.scoring.views import _compute_period_totals
+        from apps.tasks.models import Task, TaskAssignment
+
+        team = self.get_object()
+        user = request.user
+
+        # Scope check for non-global roles
+        if user.role == User.Role.MEMBER:
+            raise PermissionDenied("تفاصيل التيم المتقدمة غير متاحة لهذا الدور.")
+        if user.role in {User.Role.HEAD, User.Role.CONSULTANT, User.Role.VICE} and user.team_id != team.id:
+            raise Http404()
+        if user.role == User.Role.HR_MONITOR:
+            is_monitored = HRAssignment.objects.filter(
+                hr_user=user, monitored_team=team, is_active=True
+            ).exists()
+            if not is_monitored and user.team_id != team.id:
+                raise Http404()
+
+        can_view_private = user.role in {
+            User.Role.PRESIDENT,
+            User.Role.VICE_PRESIDENT,
+            User.Role.HEAD,
+            User.Role.VICE,
+        }
+        members_qs = User.objects.filter(team=team).order_by("role", "full_name")
+        members_data = []
+        for m in members_qs:
+            open_tasks = TaskAssignment.objects.filter(
+                assignee=m, task__is_archived=False
+            ).exclude(status=TaskAssignment.Status.ACCEPTED).count()
+            member_item = {
+                "id": str(m.id),
+                "full_name": m.full_name,
+                "role": m.role,
+                "role_display": m.get_role_display(),
+                "is_active": m.is_active,
+                "is_frozen": m.is_frozen,
+                "frozen_reason": m.frozen_reason if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT} else "",
+                "open_tasks_count": open_tasks,
+                "unexcused_absences": get_unexcused_count_since_reset(m),
+            }
+            if can_view_private:
+                member_item.update(
+                    {
+                        "username": m.username,
+                        "email": m.email,
+                        "phone": m.phone,
+                        "enrolled_courses": m.enrolled_courses,
+                    }
+                )
+            members_data.append(member_item)
+
+        hr_assignment = HRAssignment.objects.filter(
+            monitored_team=team, is_active=True
+        ).select_related("hr_user").first()
+
+        tasks_qs = Task.objects.filter(team=team, is_archived=False).prefetch_related("assignments__assignee")[:30]
+        tasks_data = [
+            {
+                "id": str(t.id),
+                "title": t.title,
+                "priority": t.priority,
+                "deadline": t.deadline.isoformat(),
+                "overall_status": t.overall_status,
+                "is_overdue": t.is_overdue,
+                "assignees": [a.assignee.full_name for a in t.assignments.all()],
+            }
+            for t in tasks_qs
+        ]
+
+        meetings_qs = Meeting.objects.filter(team=team).order_by("-date")[:20]
+        meetings_data = [
+            {
+                "id": str(m.id),
+                "title": m.title,
+                "date": m.date.isoformat(),
+                "start_time": str(m.start_time),
+                "status": m.status,
+                "has_minutes": hasattr(m, "minutes"),
+                "minutes_status": m.minutes.status if hasattr(m, "minutes") else None,
+            }
+            for m in meetings_qs
+        ]
+
+        events_qs = Event.objects.filter(responsible_teams=team).order_by("-start_datetime")[:15]
+        events_data = [
+            {
+                "id": str(ev.id),
+                "title": ev.title,
+                "type": ev.type,
+                "status": ev.status,
+                "start_datetime": ev.start_datetime.isoformat(),
+            }
+            for ev in events_qs
+        ]
+
+        today = timezone.localdate()
+        month_start = today.replace(day=1)
+        att_qs = AttendanceRecord.objects.filter(user__team=team, recorded_at__date__gte=month_start)
+        att_total = att_qs.count()
+        att_present = att_qs.filter(status=AttendanceRecord.Status.PRESENT).count()
+
+        scoring_data = None
+        scoring_periods = []
+        if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
+            ensure_current_scoring_period()
+            all_periods = list(ScoringPeriod.objects.all().order_by("-start_date"))
+            scoring_periods = [
+                {
+                    "id": str(p.id),
+                    "name": p.name,
+                    "start_date": p.start_date.isoformat(),
+                    "end_date": p.end_date.isoformat(),
+                    "status": p.status,
+                }
+                for p in all_periods
+            ]
+            requested_period_id = request.query_params.get("scoring_period")
+            period = (
+                next((p for p in all_periods if str(p.id) == requested_period_id), None)
+                if requested_period_id
+                else (next((p for p in all_periods if p.status == ScoringPeriod.Status.OPEN), None) or (all_periods[0] if all_periods else None))
+            )
+            if period:
+                scoring_data = {
+                    "period_id": str(period.id),
+                    "period_name": period.name,
+                    "members": _compute_period_totals(
+                        period,
+                        team_id=team.id,
+                        include_breakdown=True,
+                        include_draft_head=(user.role == User.Role.PRESIDENT),
+                    ),
+                }
+
+        return Response(
+            {
+                "team": TeamSerializer(team).data,
+                "hr_monitor": (
+                    {
+                        "assignment_id": str(hr_assignment.id),
+                        "user_id": str(hr_assignment.hr_user_id),
+                        "full_name": hr_assignment.hr_user.full_name,
+                    }
+                    if hr_assignment
+                    else None
+                ),
+                "members": members_data,
+                "tasks": tasks_data,
+                "meetings": meetings_data,
+                "events": events_data,
+                "attendance_rate_month": round((att_present / att_total) * 100, 1) if att_total else 0,
+                "scoring_periods": scoring_periods,
+                "scoring": scoring_data,
+            }
+        )

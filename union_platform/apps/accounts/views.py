@@ -1,0 +1,361 @@
+from django.core.cache import cache
+from django.db.models import Q
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import AuthenticationFailed, Throttled
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import TokenRefreshView
+from common.exceptions import AccountFrozenError
+from common.files import serve_protected_file
+from common.mixins import AuditedViewSetMixin
+from .models import HRAssignment, User
+from .serializers import (
+    ChangePasswordSerializer,
+    FreezeUserSerializer,
+    HRAssignmentSerializer,
+    LoginSerializer,
+    LogoutSerializer,
+    MeSerializer,
+    MeUpdateSerializer,
+    ResetPasswordSerializer,
+    UserAdminUpdateSerializer,
+    UserCreateSerializer,
+    UserFullSerializer,
+    UserHRSerializer,
+    UserMemberSerializer,
+    UserTeamLeaderSerializer,
+)
+from .services import freeze_user, unfreeze_user
+
+
+def _get_client_ip(request) -> str:
+    xff = request.META.get("HTTP_X_FORWARDED_FOR")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.META.get("REMOTE_ADDR", "unknown")
+
+
+class LoginView(APIView):
+    allow_public = True
+
+    def post(self, request):
+        from apps.audit.services import log_action
+
+        serializer = LoginSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        username = serializer.validated_data["username"].strip()
+        password = serializer.validated_data["password"]
+        ip = _get_client_ip(request)
+
+        lock_key = f"login_lock:{ip}:{username.lower()}"
+        attempts_key = f"login_attempts:{ip}:{username.lower()}"
+
+        if cache.get(lock_key):
+            raise Throttled(detail="تم تجاوز الحد الأقصى لمحاولات الدخول. يرجى المحاولة بعد 15 دقيقة.")
+
+        user = User.objects.filter(username=username).select_related("team").first()
+        if not user or not user.check_password(password):
+            attempts = (cache.get(attempts_key) or 0) + 1
+            cache.set(attempts_key, attempts, timeout=60)
+            if attempts >= 5:
+                cache.set(lock_key, True, timeout=900)
+            log_action(
+                actor=None,
+                action="LOGIN_FAILED",
+                model="accounts.User",
+                object_id=user.pk if user else None,
+                changes={"username": username},
+                request=request,
+            )
+            raise AuthenticationFailed("بيانات غير صحيحة.")
+
+        if not user.is_active or user.is_frozen:
+            raise AccountFrozenError()
+
+        cache.delete(attempts_key)
+        cache.delete(lock_key)
+
+        refresh = RefreshToken.for_user(user)
+        log_action(
+            actor=user,
+            action="LOGIN",
+            model="accounts.User",
+            object_id=user.pk,
+            changes={"success": True},
+            request=request,
+        )
+        return Response(
+            {
+                "access": str(refresh.access_token),
+                "refresh": str(refresh),
+                "user": MeSerializer(user).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class UnionTokenRefreshView(TokenRefreshView):
+    allow_public = True
+
+    def post(self, request, *args, **kwargs):
+        refresh_str = request.data.get("refresh")
+        if refresh_str:
+            try:
+                token = RefreshToken(refresh_str)
+                user = User.objects.filter(pk=token.get("user_id")).first()
+                if not user or not user.is_active or user.is_frozen:
+                    raise AccountFrozenError()
+            except TokenError:
+                pass
+        return super().post(request, *args, **kwargs)
+
+
+class LogoutView(APIView):
+    allow_authenticated_only = True
+    allow_when_password_change_required = True
+    vp_write_allowed = True
+
+    def post(self, request):
+        serializer = LogoutSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            token = RefreshToken(serializer.validated_data["refresh"])
+            token.blacklist()
+        except TokenError:
+            return Response({"code": "INVALID_TOKEN", "detail": "التوكن غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"detail": "تم تسجيل الخروج بنجاح."}, status=status.HTTP_200_OK)
+
+
+class ChangePasswordView(APIView):
+    allow_authenticated_only = True
+    allow_when_password_change_required = True
+    vp_write_allowed = True
+
+    def post(self, request):
+        from apps.audit.services import log_action
+
+        serializer = ChangePasswordSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        user = request.user
+        if not user.check_password(serializer.validated_data["old_password"]):
+            return Response(
+                {"code": "VALIDATION_ERROR", "detail": "كلمة المرور القديمة غير صحيحة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        user.set_password(serializer.validated_data["new_password"])
+        user.must_change_password = False
+        user.save(update_fields=["password", "must_change_password", "updated_at"])
+        log_action(
+            actor=user,
+            action="UPDATE",
+            model="accounts.User",
+            object_id=user.pk,
+            changes={"password": "تم التغيير"},
+            request=request,
+        )
+        return Response({"detail": "تم تغيير كلمة المرور بنجاح."}, status=status.HTTP_200_OK)
+
+
+class MeView(APIView):
+    allow_authenticated_only = True
+    vp_write_allowed = True
+
+    def get(self, request):
+        return Response(MeSerializer(request.user).data)
+
+    def patch(self, request):
+        serializer = MeUpdateSerializer(request.user, data=request.data, partial=True, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(MeSerializer(request.user).data)
+
+
+class MeAvatarView(APIView):
+    allow_authenticated_only = True
+
+    def get(self, request):
+        if not request.user.avatar_path:
+            return Response({"code": "NOT_FOUND", "detail": "لا توجد صورة شخصية."}, status=status.HTTP_404_NOT_FOUND)
+        return serve_protected_file(request.user.avatar_path, as_attachment=False)
+
+
+class VerifyAccessView(APIView):
+    """
+    Backend verification endpoint called on page navigation to confirm:
+    1) Authenticated session + not frozen/inactive + password changed
+    2) Caller holds at least one of the requested RBAC permissions (if passed via ?permission=a,b)
+    """
+
+    allow_authenticated_only = True
+
+    def get(self, request):
+        from common.permissions import has_perm
+        from rest_framework.exceptions import PermissionDenied
+
+        perms_raw = (request.query_params.get("permission") or "").strip()
+        if perms_raw:
+            perms = [p.strip() for p in perms_raw.split(",") if p.strip()]
+            if not any(has_perm(request.user, p) for p in perms):
+                raise PermissionDenied("ليس لديك صلاحية للوصول إلى هذه الصفحة.")
+        return Response({"authorized": True, "user": MeSerializer(request.user).data})
+
+
+class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
+    queryset = User.objects.select_related("team", "frozen_by").all()
+    permission_map = {
+        "list": "user.view",
+        "retrieve": "user.view",
+        "create": "user.create",
+        "update": "user.edit",
+        "partial_update": "user.edit",
+        "freeze": "user.freeze",
+        "unfreeze": "user.freeze",
+        "deactivate": "user.freeze",
+        "reset_password": "user.edit",
+    }
+    filterset_fields = ["role", "team", "is_active", "is_frozen"]
+    search_fields = ["username", "full_name", "email"]
+    ordering_fields = ["full_name", "created_at", "role"]
+    http_method_names = ["get", "post", "patch", "head", "options"]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = super().get_queryset()
+        if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
+            return qs
+        if user.role in {User.Role.HEAD, User.Role.VICE}:
+            if not user.team_id:
+                return qs.none()
+            return qs.filter(team_id=user.team_id)
+        if user.role == User.Role.CONSULTANT:
+            if not user.team_id:
+                return qs.none()
+            return qs.filter(team_id=user.team_id, is_active=True)
+        if user.role == User.Role.HR_MONITOR:
+            monitored_ids = list(
+                HRAssignment.objects.filter(hr_user=user, is_active=True).values_list(
+                    "monitored_team_id", flat=True
+                )
+            )
+            return qs.filter(Q(team_id__in=monitored_ids) | Q(team_id=user.team_id), is_active=True)
+        return qs.none()
+
+    def get_serializer_class(self):
+        if self.action == "create":
+            return UserCreateSerializer
+        if self.action in {"update", "partial_update"}:
+            return UserAdminUpdateSerializer
+        role = getattr(self.request.user, "role", None)
+        if role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
+            return UserFullSerializer
+        if role in {User.Role.HEAD, User.Role.VICE}:
+            return UserTeamLeaderSerializer
+        if role in {User.Role.HR_MONITOR, User.Role.HEAD_HR}:
+            return UserHRSerializer
+        return UserMemberSerializer
+
+    def perform_update(self, serializer):
+        from apps.audit.services import log_action
+
+        target = serializer.instance
+        old_role = target.role
+        old_team = str(target.team_id) if target.team_id else None
+        updated = serializer.save()
+        changes = {}
+        if old_role != updated.role:
+            changes["role"] = {"old": old_role, "new": updated.role}
+        new_team = str(updated.team_id) if updated.team_id else None
+        if old_team != new_team:
+            changes["team"] = {"old": old_team, "new": new_team}
+        if not changes:
+            changes = {"updated": True}
+        log_action(
+            actor=self.request.user,
+            action="UPDATE",
+            model="accounts.User",
+            object_id=updated.pk,
+            changes=changes,
+            request=self.request,
+        )
+
+    @action(detail=True, methods=["post"])
+    def freeze(self, request, pk=None):
+        target = self.get_object()
+        if target.pk == request.user.pk:
+            return Response(
+                {"code": "VALIDATION_ERROR", "detail": "لا يمكنك تجميد حسابك الشخصي."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        serializer = FreezeUserSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        freeze_user(target, reason=serializer.validated_data["reason"], by=request.user)
+        return Response(UserFullSerializer(target).data)
+
+    @action(detail=True, methods=["post"])
+    def unfreeze(self, request, pk=None):
+        target = self.get_object()
+        unfreeze_user(target, by=request.user)
+        return Response(UserFullSerializer(target).data)
+
+    @action(detail=True, methods=["post"])
+    def deactivate(self, request, pk=None):
+        from apps.audit.services import log_action
+        from .services import blacklist_user_tokens
+
+        target = self.get_object()
+        if target.pk == request.user.pk:
+            return Response(
+                {"code": "VALIDATION_ERROR", "detail": "لا يمكنك تعطيل حسابك الشخصي."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        target.is_active = False
+        target.save(update_fields=["is_active", "updated_at"])
+        blacklist_user_tokens(target)
+        log_action(
+            actor=request.user,
+            action="DELETE",
+            model="accounts.User",
+            object_id=target.pk,
+            changes={"is_active": {"old": True, "new": False}},
+            request=request,
+        )
+        return Response(UserFullSerializer(target).data)
+
+    @action(detail=True, methods=["post"], url_path="reset-password")
+    def reset_password(self, request, pk=None):
+        from apps.audit.services import log_action
+
+        target = self.get_object()
+        serializer = ResetPasswordSerializer(
+            data=request.data, context={"target_user": target}
+        )
+        serializer.is_valid(raise_exception=True)
+        target.set_password(serializer.validated_data["temporary_password"])
+        target.must_change_password = True
+        target.save(update_fields=["password", "must_change_password", "updated_at"])
+        log_action(
+            actor=request.user,
+            action="UPDATE",
+            model="accounts.User",
+            object_id=target.pk,
+            changes={"password_reset": "تم التغيير"},
+            request=request,
+        )
+        return Response({"detail": "تم تعيين كلمة المرور المؤقتة بنجاح."})
+
+
+class HRAssignmentViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
+    queryset = HRAssignment.objects.select_related("hr_user", "monitored_team").all()
+    serializer_class = HRAssignmentSerializer
+    permission_map = {
+        "list": "user.view",
+        "retrieve": "user.view",
+        "create": "user.create",
+        "update": "user.edit",
+        "partial_update": "user.edit",
+        "destroy": "user.edit",
+    }
+    filterset_fields = ["hr_user", "monitored_team", "is_active"]

@@ -1,0 +1,320 @@
+from datetime import date, timedelta
+from django.core.files.uploadedfile import SimpleUploadedFile
+import pytest
+from apps.announcements.models import Announcement, AnnouncementRead
+from apps.audit.models import AuditLog, ChangeRequest
+from apps.meetings.models import Meeting
+
+
+@pytest.mark.django_db
+def test_seven_enhancements_end_to_end(users, teams, auth_client):
+    pres = auth_client(users["president"])
+    vp = auth_client(users["vp"])
+    hr_mon = auth_client(users["hr_mon_dev"])
+    head_hr = auth_client(users["head_hr"])
+    head_dev = auth_client(users["head_dev"])
+    mem_dev = auth_client(users["member_dev"])
+
+    # 1. Auto-mark announcement as read on GET /announcements/
+    ann = Announcement.objects.create(title="Auto Read Test", body="Body", scope=Announcement.Scope.ALL, created_by=users["president"])
+    res_ann = mem_dev.get("/api/v1/announcements/")
+    assert res_ann.status_code == 200
+    assert AnnouncementRead.objects.filter(announcement=ann, user=users["member_dev"]).exists()
+
+    # 2. Meetings filter + Minutes file upload & role-restricted view/download
+    Meeting.objects.create(title="Union General", type=Meeting.Type.GENERAL, date=date.today(), start_time="12:00:00", created_by=users["head_hr"])
+    m_team = Meeting.objects.create(title="Dev Sync", type=Meeting.Type.TEAM, team=teams["Dev"], date=date.today(), start_time="14:00:00", created_by=users["hr_mon_dev"])
+
+    assert len(pres.get("/api/v1/meetings/?scope_filter=union").data["results"]) == 1
+    assert len(pres.get(f"/api/v1/meetings/?team={teams['Dev'].id}").data["results"]) == 1
+
+    pdf_file = SimpleUploadedFile("minutes.pdf", b"%PDF-1.4\n%%EOF", content_type="application/pdf")
+    up = hr_mon.post(f"/api/v1/meetings/{m_team.id}/minutes/upload", {"file": pdf_file}, format="multipart")
+    assert up.status_code == 200
+    assert up.data["has_file"] is True
+
+    # HR, Head HR, President, VP can view/download; Head cannot
+    assert hr_mon.get(f"/api/v1/meetings/{m_team.id}/minutes/file").status_code == 200
+    assert head_hr.get(f"/api/v1/meetings/{m_team.id}/minutes/file?download=1").status_code == 200
+    assert pres.get(f"/api/v1/meetings/{m_team.id}/minutes/file").status_code == 200
+    assert vp.get(f"/api/v1/meetings/{m_team.id}/minutes/file").status_code == 200
+    assert head_dev.get(f"/api/v1/meetings/{m_team.id}/minutes/file").status_code == 403
+
+    # 3. Monthly Budgets in Finance
+    b_res = pres.post("/api/v1/finance/monthly-budgets/", {"month": "2026-11", "planned_budget": "1000.00", "notes": "Nov"}, format="json")
+    assert b_res.status_code == 201
+    pres.post("/api/v1/finance/transactions/", {"type": "OUT", "amount": "1500.00", "reason": "Supplies", "category": "SUPPLIES", "date": "2026-11-15"}, format="json")
+    monthly = pres.get("/api/v1/finance/summary/monthly").data["results"]
+    nov = next(r for r in monthly if r["month"] == "2026-11")
+    assert nov["planned_budget"] == 1000.0
+    assert nov["is_over_budget"] is True
+    assert len(pres.get("/api/v1/finance/transactions/?month=2026-11").data["results"]) == 1
+
+    # 4. ChangeRequest includes role & Arabic diff_rows
+    cr_res = vp.post(
+        "/api/v1/change-requests/",
+        {"action": "CREATE", "target_model": "partnerships.Partner", "payload": {"name": "NewPartner", "start_date": str(date.today()), "end_date": str(date.today() + timedelta(days=30))}, "reason": "شراكة جديدة"},
+        format="json",
+    )
+    assert cr_res.status_code == 201
+    assert cr_res.data["requested_by_role"] == "نائب الرئيس"
+    assert len(cr_res.data["diff_rows"]) >= 1
+
+    # 5. AuditLog includes human-readable Arabic summary & labels
+    AuditLog.objects.create(actor=users["president"], action="CREATE", model="tasks.Task", changes={"title": "مهمة تجريبية"})
+    logs = pres.get("/api/v1/audit-logs/").data["results"]
+    assert logs[0]["action_label"] == "إنشاء"
+    assert logs[0]["model_label"] == "المهام"
+    assert "summary_text" in logs[0]
+
+    # 6. Profile enrolled_courses
+    me_patch = mem_dev.patch(
+        "/api/v1/me",
+        {"enrolled_courses": [{"code": "CS301", "name": "هندسة البرمجيات", "hours": "3"}]},
+        format="json",
+    )
+    assert me_patch.status_code == 200
+    assert len(me_patch.data["enrolled_courses"]) == 1
+    assert me_patch.data["enrolled_courses"][0]["name"] == "هندسة البرمجيات"
+
+
+@pytest.mark.django_db
+def test_meeting_details_endpoint(users, teams, auth_client):
+    pres = auth_client(users["president"])
+    hr_mon = auth_client(users["hr_mon_dev"])
+    vice_dev = auth_client(users["vice_dev"])
+
+    meeting = Meeting.objects.create(
+        title="Dev Architecture Review",
+        type=Meeting.Type.TEAM,
+        team=teams["Dev"],
+        date=date.today(),
+        start_time="18:00:00",
+        status=Meeting.Status.HELD,
+        location="Room 204",
+        created_by=users["head_dev"],
+    )
+    meeting.invited.add(users["head_dev"], users["member_dev"])
+
+    bulk = hr_mon.post(
+        f"/api/v1/meetings/{meeting.id}/attendance/bulk",
+        {
+            "records": [
+                {"user": str(users["head_dev"].id), "status": "PRESENT", "excuse_reason": ""},
+                {"user": str(users["member_dev"].id), "status": "ABSENT_EXCUSED", "excuse_reason": "امتحان عملي"},
+            ]
+        },
+        format="json",
+    )
+    assert bulk.status_code in (200, 201)
+
+    res = pres.get(f"/api/v1/meetings/{meeting.id}/details")
+    assert res.status_code == 200
+    assert res.data["meeting"]["title"] == "Dev Architecture Review"
+    assert res.data["can_view_attendance"] is True
+    assert len(res.data["attendance"]) == 2
+    assert res.data["attendance_summary"]["present"] == 1
+    assert res.data["attendance_summary"]["absent_excused"] == 1
+    assert res.data["attendance_summary"]["absent_unexcused"] == 0
+    assert res.data["attendance_summary"]["attendance_rate"] == 50
+    excuses = [row["excuse_reason"] for row in res.data["attendance"] if row["excuse_reason"]]
+    assert excuses == ["امتحان عملي"]
+
+    # VICE can inspect meeting details/minutes, but attendance rows are withheld when attendance.view is NONE
+    vice_res = vice_dev.get(f"/api/v1/meetings/{meeting.id}/details")
+    assert vice_res.status_code == 200
+    assert vice_res.data["can_view_attendance"] is False
+    assert vice_res.data["attendance"] is None
+    assert vice_res.data["attendance_summary"] is None
+
+
+@pytest.mark.django_db
+def test_latest_workflow_and_rules_enhancements(users, teams, auth_client):
+    from datetime import datetime
+    from django.utils import timezone
+    from apps.accounts.models import HRAssignment, User
+    from apps.events.models import Event
+    from apps.scoring.models import Criterion, HeadScore, HRScore, ScoringPeriod
+    from apps.tasks.models import TaskAssignment
+
+    pres = auth_client(users["president"])
+
+    # 1. Assign task to whole team automatically
+    t_res = pres.post(
+        "/api/v1/tasks/",
+        {
+            "title": "Whole Dev Sprint",
+            "team": str(teams["Dev"].id),
+            "deadline": (timezone.now() + timedelta(days=3)).isoformat(),
+            "assign_whole_team": True,
+        },
+        format="json",
+    )
+    assert t_res.status_code == 201
+    assigned_ids = {str(a["assignee"]) for a in t_res.data["assignments"]}
+    assert str(users["member_dev"].id) in assigned_ids
+    assert str(users["head_dev"].id) in assigned_ids
+
+    # 2. Events free-text custom type + Finance starting budget edit
+    ev_res = pres.post(
+        "/api/v1/events/",
+        {
+            "title": "AI Hackathon",
+            "type": "هاكاثون وتطوير",
+            "start_datetime": (timezone.now() + timedelta(days=5)).isoformat(),
+            "end_datetime": (timezone.now() + timedelta(days=6)).isoformat(),
+            "budget_planned": "500.00",
+        },
+        format="json",
+    )
+    assert ev_res.status_code == 201
+    assert ev_res.data["type"] == "هاكاثون وتطوير"
+
+    bud_patch = pres.patch(
+        f"/api/v1/finance/events/{ev_res.data['id']}/budget",
+        {"budget_planned": "2500.00"},
+        format="json",
+    )
+    assert bud_patch.status_code == 200
+    assert bud_patch.data["budget_planned"] == 2500.0
+
+    # 3. Finance rejects blank reason
+    bad_tx = pres.post(
+        "/api/v1/finance/transactions/",
+        {"type": "OUT", "amount": "100.00", "reason": "", "date": str(date.today())},
+        format="json",
+    )
+    assert bad_tx.status_code == 400
+
+    # 4. Assign existing platform user (HR Monitor) to PR team as MEMBER -> strips old HRAssignment & old role bindings
+    hr_mon = users["hr_mon_dev"]
+    assert HRAssignment.objects.filter(hr_user=hr_mon).exists()
+    assign_res = pres.post(
+        f"/api/v1/teams/{teams['PR'].id}/assign-member",
+        {"user_id": str(hr_mon.id), "role": User.Role.MEMBER},
+        format="json",
+    )
+    assert assign_res.status_code == 200
+    hr_mon.refresh_from_db()
+    assert hr_mon.role == User.Role.MEMBER
+    assert hr_mon.team_id == teams["PR"].id
+    assert not HRAssignment.objects.filter(hr_user=hr_mon).exists()
+
+    # 5. Scoring auto-creates current calendar month, excludes CONSULTANT, returns head_score & hr_score in leaderboard
+    periods_res = pres.get("/api/v1/scoring/periods/")
+    assert periods_res.status_code == 200
+    assert len(periods_res.data["results"]) >= 1
+
+    board = pres.get("/api/v1/scoring/leaderboard")
+    assert board.status_code == 200
+    board_member_ids = {r["member_id"] for r in board.data["results"]}
+    assert str(users["consultant_dev"].id) not in board_member_ids
+    assert "head_score" in board.data["results"][0]
+    assert "hr_score" in board.data["results"][0]
+
+    # Direct attempt to score CONSULTANT is rejected
+    period_id = board.data["period"]["id"]
+    hr_crit = Criterion.objects.filter(kind=Criterion.Kind.HR, is_active=True).first()
+    cons_res = auth_client(users["head_hr"]).post(
+        "/api/v1/scoring/hr/scores/",
+        {
+            "period": period_id,
+            "member": str(users["consultant_dev"].id),
+            "items": [{"criterion": str(hr_crit.id), "points": "25"}],
+        },
+        format="json",
+    )
+    assert cons_res.status_code == 400
+
+
+@pytest.mark.django_db
+def test_task_details_field_completion_and_auto_scoring(users, teams, auth_client):
+    from django.utils import timezone
+    from apps.tasks.models import Task, TaskAssignment
+
+    pres = auth_client(users["president"])
+    head_dev = auth_client(users["head_dev"])
+    hr_mon = auth_client(users["hr_mon_dev"])
+    mem_dev = auth_client(users["member_dev"])
+
+    t1 = Task.objects.create(
+        title="Field Booth Setup",
+        team=teams["Dev"],
+        deadline=timezone.now() + timedelta(days=2),
+        created_by=users["head_dev"],
+    )
+    t2 = Task.objects.create(
+        title="Field Booth Day 2",
+        team=teams["Dev"],
+        deadline=timezone.now() + timedelta(days=3),
+        created_by=users["head_dev"],
+    )
+    a1 = TaskAssignment.objects.create(task=t1, assignee=users["member_dev"], created_by=users["head_dev"])
+    a2 = TaskAssignment.objects.create(task=t1, assignee=users["vice_dev"], created_by=users["head_dev"])
+    TaskAssignment.objects.create(task=t2, assignee=users["member_dev"], created_by=users["head_dev"])
+
+    # Details endpoint: Head sees all 2 assignees + permissions; Member sees only own assignment
+    det_head = head_dev.get(f"/api/v1/tasks/{t1.id}/details")
+    assert det_head.status_code == 200
+    assert len(det_head.data["task"]["assignments"]) == 2
+    assert det_head.data["can_mark_completion"] is True
+    assert det_head.data["can_rate_head"] is True
+
+    det_mem = mem_dev.get(f"/api/v1/tasks/{t1.id}/details")
+    assert det_mem.status_code == 200
+    assert len(det_mem.data["task"]["assignments"]) == 1
+    assert det_mem.data["task"]["assignments"][0]["assignee"] == users["member_dev"].id
+
+    # Practical/field completion check-off by Head without file upload
+    mark_res = head_dev.post(
+        f"/api/v1/tasks/{t1.id}/mark-completion",
+        {
+            "records": [
+                {"assignment_id": str(a1.id), "status": "ACCEPTED", "note": "حضر ميدانياً"},
+                {"assignment_id": str(a2.id), "status": "RETURNED", "note": "لم يحضر"},
+            ]
+        },
+        format="json",
+    )
+    assert mark_res.status_code == 200
+    a1.refresh_from_db()
+    a2.refresh_from_db()
+    assert a1.status == TaskAssignment.Status.ACCEPTED and a1.accepted_at is not None
+    assert a2.status == TaskAssignment.Status.RETURNED
+
+    # Role-isolated scoring on tasks -> flows automatically into Head & HR columns in Scoring
+    sh1 = head_dev.post(
+        f"/api/v1/tasks/{t1.id}/score-head",
+        {"records": [{"member": str(users["member_dev"].id), "points": "15.5", "note": "ممتاز"}]},
+        format="json",
+    )
+    assert sh1.status_code == 200
+    sh2 = head_dev.post(
+        f"/api/v1/tasks/{t2.id}/score-head",
+        {"records": [{"member": str(users["member_dev"].id), "points": "10", "note": "تعاون"}]},
+        format="json",
+    )
+    assert sh2.status_code == 200
+
+    # Head cannot score HR; HR monitors score HR
+    assert head_dev.post(f"/api/v1/tasks/{t1.id}/score-hr", {"records": [{"member": str(users["member_dev"].id), "points": "10"}]}, format="json").status_code == 403
+    shr1 = hr_mon.post(
+        f"/api/v1/tasks/{t1.id}/score-hr",
+        {"records": [{"member": str(users["member_dev"].id), "points": "12", "note": "التزام"}]},
+        format="json",
+    )
+    assert shr1.status_code == 200
+
+    # Leaderboard automatically sums TaskScores into head_score & hr_score
+    board = pres.get(f"/api/v1/scoring/leaderboard?team={teams['Dev'].id}")
+    assert board.status_code == 200
+    row = next(r for r in board.data["results"] if r["member_id"] == str(users["member_dev"].id))
+    assert row["head_score"] == 25.5
+    assert row["head_task_score"] == 25.5
+    assert row["hr_score"] == 12.0
+    assert row["hr_task_score"] == 12.0
+    assert row["total_score"] == 37.5
+    assert row["is_complete"] is True
+
+
+
