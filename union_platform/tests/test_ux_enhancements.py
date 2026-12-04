@@ -153,7 +153,10 @@ def test_latest_workflow_and_rules_enhancements(users, teams, auth_client):
     assert t_res.status_code == 201
     assigned_ids = {str(a["assignee"]) for a in t_res.data["assignments"]}
     assert str(users["member_dev"].id) in assigned_ids
-    assert str(users["head_dev"].id) in assigned_ids
+    assert str(users["head_dev"].id) not in assigned_ids
+    assert str(users["vice_dev"].id) not in assigned_ids
+    assert str(users["consultant_dev"].id) not in assigned_ids
+    assert str(users["hr_mon_dev"].id) not in assigned_ids
 
     # 2. Events free-text custom type + Finance starting budget edit
     ev_res = pres.post(
@@ -315,6 +318,41 @@ def test_task_details_field_completion_and_auto_scoring(users, teams, auth_clien
     assert row["hr_task_score"] == 12.0
     assert row["total_score"] == 37.5
     assert row["is_complete"] is True
+
+
+@pytest.mark.django_db
+def test_django_admin_restricted_to_superuser_not_president(users):
+    from django.contrib import admin
+    from django.core.exceptions import ValidationError
+    from django.test import RequestFactory
+    from apps.accounts.models import User
+
+    pres = users["president"]
+    assert pres.is_staff is False
+    assert pres.is_superuser is False
+
+    # President cannot be made staff or superuser via model clean()
+    pres.is_staff = True
+    with pytest.raises(ValidationError):
+        pres.full_clean()
+    pres.refresh_from_db()
+
+    # Even if forced, Django admin.site.has_permission blocks PRESIDENT
+    rf = RequestFactory()
+    req = rf.get("/admin/")
+    req.user = pres
+    assert admin.site.has_permission(req) is False
+
+    # Dedicated superuser can access Django admin
+    su = User.objects.create_superuser(
+        username="shiro",
+        email="medoalsalamone@gmail.com",
+        password="mohamed1234",
+    )
+    req.user = su
+    assert admin.site.has_permission(req) is True
+    assert su.is_staff is True and su.is_superuser is True
+
 
 
 

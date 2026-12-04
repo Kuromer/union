@@ -32,6 +32,7 @@ export const TaskDetailPage: React.FC = () => {
 
   const [details, setDetails] = useState<any>(null);
   const [teams, setTeams] = useState<any[]>([]);
+  const [users, setUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -43,6 +44,9 @@ export const TaskDetailPage: React.FC = () => {
   const [eDesc, setEDesc] = useState("");
   const [eTeam, setETeam] = useState("");
   const [eDeadline, setEDeadline] = useState("");
+  const [eAssignWholeTeam, setEAssignWholeTeam] = useState(false);
+  const [eAssignees, setEAssignees] = useState<string[]>([]);
+  const [eInitialAssignees, setEInitialAssignees] = useState<string[]>([]);
 
   // Member submission modal
   const [submitAssignId, setSubmitAssignId] = useState<string | null>(null);
@@ -73,12 +77,14 @@ export const TaskDetailPage: React.FC = () => {
     setLoading(true);
     setError("");
     try {
-      const [det, tmRes] = await Promise.all([
-        apiRequest(`/tasks/${taskId}/details`),
-        apiRequest("/teams/"),
-      ]);
+      const reqs: Promise<any>[] = [apiRequest(`/tasks/${taskId}/details`), apiRequest("/teams/")];
+      if (can("user.view")) reqs.push(apiRequest("/users/"));
+      const res = await Promise.all(reqs);
+      const det = res[0];
+      const tmRes = res[1];
       setDetails(det);
       setTeams(tmRes.results || []);
+      if (res[2]) setUsers(res[2].results || []);
 
       const nextInline: Record<string, { points: string; note: string }> = {};
       for (const s of det.task_scores || []) {
@@ -143,6 +149,10 @@ export const TaskDetailPage: React.FC = () => {
     setEDesc(task.description || "");
     setETeam(task.team || "");
     setEDeadline(task.deadline ? new Date(task.deadline).toISOString().slice(0, 16) : "");
+    const currentIds = (task.assignments || []).map((a: any) => a.assignee);
+    setEAssignees(currentIds);
+    setEInitialAssignees(currentIds);
+    setEAssignWholeTeam(false);
     setEditOpen(true);
   };
 
@@ -157,10 +167,22 @@ export const TaskDetailPage: React.FC = () => {
         body: JSON.stringify({
           title: eTitle,
           description: eDesc,
-          team: eTeam,
+          priority: task?.priority || "MEDIUM",
+          team: eTeam || user?.team,
           deadline: new Date(eDeadline).toISOString(),
+          assign_whole_team: eAssignWholeTeam,
         }),
       });
+      if (!eAssignWholeTeam && can("task.assign")) {
+        const toAdd = eAssignees.filter((id) => !eInitialAssignees.includes(id));
+        const toRemove = eInitialAssignees.filter((id) => !eAssignees.includes(id));
+        if (toAdd.length > 0 || toRemove.length > 0) {
+          await apiRequest(`/tasks/${taskId}/assign`, {
+            method: "POST",
+            body: JSON.stringify({ add: toAdd, remove: toRemove }),
+          });
+        }
+      }
       setEditOpen(false);
       setNotice("تم تحديث بيانات المهمة.");
       load();
@@ -973,6 +995,80 @@ export const TaskDetailPage: React.FC = () => {
               <input type="datetime-local" className="input" value={eDeadline} onChange={(e) => setEDeadline(e.target.value)} required />
             </div>
           </div>
+          {can("task.assign") && (
+            <div className="field">
+              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={eAssignWholeTeam}
+                  onChange={(e) => setEAssignWholeTeam(e.target.checked)}
+                />
+                <span>إسناد المهمة تلقائياً لجميع أعضاء التيم (الأعضاء فقط)</span>
+              </label>
+              {eAssignWholeTeam ? (
+                <div className="alert alert-info" style={{ marginTop: 6, marginBottom: 0 }}>
+                  سيتم إسناد المهمة تلقائياً لجميع الأعضاء (بدور عضو فقط دون الهيد والفايس والاستشاري والـ HR) في التيم (
+                  {
+                    users.filter(
+                      (u) =>
+                        u.is_active &&
+                        !u.is_frozen &&
+                        u.role === "MEMBER" &&
+                        (!eTeam ? u.team === user?.team : u.team === eTeam)
+                    ).length
+                  }{" "}
+                  عضو).
+                </div>
+              ) : (
+                <div
+                  style={{
+                    maxHeight: 150,
+                    overflowY: "auto",
+                    border: "1px solid var(--border-color)",
+                    borderRadius: 10,
+                    padding: 10,
+                    marginTop: 6,
+                  }}
+                >
+                  {users
+                    .filter((u) => u.is_active && !u.is_frozen && (!eTeam || u.team === eTeam))
+                    .map((u) => {
+                      const existingAssign = assignments.find((a) => a.assignee === u.id);
+                      const lockedSubmitted =
+                        existingAssign && ["SUBMITTED", "ACCEPTED"].includes(existingAssign.status);
+                      return (
+                        <label
+                          key={u.id}
+                          style={{
+                            display: "flex",
+                            gap: 8,
+                            alignItems: "center",
+                            marginBottom: 6,
+                            fontWeight: 500,
+                            opacity: lockedSubmitted ? 0.7 : 1,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={Boolean(lockedSubmitted)}
+                            checked={eAssignees.includes(u.id)}
+                            onChange={(e) =>
+                              setEAssignees((prev) =>
+                                e.target.checked ? [...prev, u.id] : prev.filter((id) => id !== u.id)
+                              )
+                            }
+                          />
+                          <span>
+                            {u.full_name} ({u.role_display || u.role})
+                            {lockedSubmitted ? " — سلّم بالفعل" : ""}
+                          </span>
+                        </label>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+          )}
           <button className="btn btn-primary" type="submit">حفظ التعديلات</button>
         </form>
       </Modal>

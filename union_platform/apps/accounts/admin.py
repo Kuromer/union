@@ -25,3 +25,18 @@ class UserAdmin(BaseUserAdmin):
 class HRAssignmentAdmin(admin.ModelAdmin):
     list_display = ("hr_user", "monitored_team", "start_date", "end_date", "is_active")
     list_filter = ("is_active", "monitored_team")
+
+
+def _strict_admin_has_permission(request):
+    user = getattr(request, "user", None)
+    return bool(
+        user
+        and user.is_active
+        and user.is_staff
+        and user.is_superuser
+        and not getattr(user, "is_frozen", False)
+        and user.role != User.Role.PRESIDENT
+    )
+
+
+admin.site.has_permission = _strict_admin_has_permission

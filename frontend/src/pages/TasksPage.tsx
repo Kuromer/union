@@ -26,6 +26,7 @@ export const TasksPage: React.FC = () => {
   const [teamId, setTeamId] = useState("");
   const [deadline, setDeadline] = useState("");
   const [assignees, setAssignees] = useState<string[]>([]);
+  const [initialEditAssignees, setInitialEditAssignees] = useState<string[]>([]);
 
   const loadTasks = async () => {
     setLoading(true);
@@ -66,6 +67,9 @@ export const TasksPage: React.FC = () => {
     setDescription(t.description || "");
     setTeamId(t.team);
     setDeadline(t.deadline ? new Date(t.deadline).toISOString().slice(0, 16) : "");
+    const existingIds = (t.assignments || []).map((a: any) => a.assignee);
+    setAssignees(existingIds);
+    setInitialEditAssignees(existingIds);
     setAssignWholeTeam(false);
     setCreateOpen(true);
   };
@@ -81,12 +85,22 @@ export const TasksPage: React.FC = () => {
           body: JSON.stringify({
             title,
             description,
-            priority: "MEDIUM",
+            priority: editingTask.priority || "MEDIUM",
             team: effectiveTeam,
             deadline: new Date(deadline).toISOString(),
             assign_whole_team: assignWholeTeam,
           }),
         });
+        if (!assignWholeTeam && can("task.assign")) {
+          const toAdd = assignees.filter((id) => !initialEditAssignees.includes(id));
+          const toRemove = initialEditAssignees.filter((id) => !assignees.includes(id));
+          if (toAdd.length > 0 || toRemove.length > 0) {
+            await apiRequest(`/tasks/${editingTask.id}/assign`, {
+              method: "POST",
+              body: JSON.stringify({ add: toAdd, remove: toRemove }),
+            });
+          }
+        }
       } else {
         await apiRequest("/tasks/", {
           method: "POST",
@@ -307,19 +321,23 @@ export const TasksPage: React.FC = () => {
                 checked={assignWholeTeam}
                 onChange={(e) => setAssignWholeTeam(e.target.checked)}
               />
-              <span>إسناد المهمة تلقائياً لجميع أعضاء التيم</span>
+              <span>إسناد المهمة تلقائياً لجميع أعضاء التيم (الأعضاء فقط)</span>
             </label>
             {assignWholeTeam ? (
               <div className="alert alert-info" style={{ marginTop: 6, marginBottom: 0 }}>
-                سيتم إسناد المهمة تلقائياً إلى كل الأعضاء النشطين في التيم (
+                سيتم إسناد المهمة تلقائياً إلى الأعضاء فقط (بدون الهيد والفايس والاستشاري والـ HR) في التيم (
                 {
                   users.filter(
-                    (u) => u.is_active && !u.is_frozen && (!teamId ? u.team === user?.team : u.team === teamId)
+                    (u) =>
+                      u.is_active &&
+                      !u.is_frozen &&
+                      u.role === "MEMBER" &&
+                      (!teamId ? u.team === user?.team : u.team === teamId)
                   ).length
                 }{" "}
                 عضو).
               </div>
-            ) : !editingTask ? (
+            ) : (
               <div
                 style={{
                   maxHeight: 150,
@@ -332,27 +350,41 @@ export const TasksPage: React.FC = () => {
               >
                 {users
                   .filter((u) => u.is_active && !u.is_frozen && (!teamId || u.team === teamId))
-                  .map((u) => (
-                    <label
-                      key={u.id}
-                      style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 6, fontWeight: 500 }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={assignees.includes(u.id)}
-                        onChange={(e) =>
-                          setAssignees((prev) =>
-                            e.target.checked ? [...prev, u.id] : prev.filter((id) => id !== u.id)
-                          )
-                        }
-                      />
-                      <span>
-                        {u.full_name} ({u.team_code || u.role})
-                      </span>
-                    </label>
-                  ))}
+                  .map((u) => {
+                    const existingAssign = editingTask?.assignments?.find((a: any) => a.assignee === u.id);
+                    const lockedSubmitted =
+                      existingAssign && ["SUBMITTED", "ACCEPTED"].includes(existingAssign.status);
+                    return (
+                      <label
+                        key={u.id}
+                        style={{
+                          display: "flex",
+                          gap: 8,
+                          alignItems: "center",
+                          marginBottom: 6,
+                          fontWeight: 500,
+                          opacity: lockedSubmitted ? 0.7 : 1,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={Boolean(lockedSubmitted)}
+                          checked={assignees.includes(u.id)}
+                          onChange={(e) =>
+                            setAssignees((prev) =>
+                              e.target.checked ? [...prev, u.id] : prev.filter((id) => id !== u.id)
+                            )
+                          }
+                        />
+                        <span>
+                          {u.full_name} ({u.role_display || u.role})
+                          {lockedSubmitted ? " — سلّم بالفعل" : ""}
+                        </span>
+                      </label>
+                    );
+                  })}
               </div>
-            ) : null}
+            )}
           </div>
           <button className="btn btn-primary" type="submit">
             {editingTask ? "حفظ التعديلات" : "إنشاء المهمة"}

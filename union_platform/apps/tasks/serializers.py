@@ -142,9 +142,12 @@ class TaskWriteSerializer(serializers.ModelSerializer):
         ids = list(explicit_ids or [])
         if assign_whole_team and team:
             team_member_ids = list(
-                User.objects.filter(team=team, is_active=True, is_frozen=False)
-                .exclude(role=User.Role.PRESIDENT)
-                .values_list("id", flat=True)
+                User.objects.filter(
+                    team=team,
+                    is_active=True,
+                    is_frozen=False,
+                    role=User.Role.MEMBER,
+                ).values_list("id", flat=True)
             )
             ids.extend(team_member_ids)
         return list(dict.fromkeys(ids))

@@ -82,7 +82,7 @@ class Command(BaseCommand):
             created_creds.append({"username": username, "role": role, "team": team.code if team else "-", "password": pwd})
             return u
 
-        president = ensure_user("president", "president@union.local", "أحمد المنصور (رئيس الاتحاد)", User.Role.PRESIDENT, None, is_staff=True)
+        president = ensure_user("president", "president@union.local", "أحمد المنصور (رئيس الاتحاد)", User.Role.PRESIDENT, None, is_staff=False)
         vp = ensure_user("vp", "vp@union.local", "سارة الشريف (نائب الرئيس)", User.Role.VICE_PRESIDENT, None)
         head_hr = ensure_user("head_hr", "head_hr@union.local", "ندى خالد (Head HR)", User.Role.HEAD_HR, teams["HR"])
 

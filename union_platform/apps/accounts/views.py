@@ -223,7 +223,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        qs = super().get_queryset()
+        qs = super().get_queryset().filter(is_superuser=False)
         if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
             return qs
         if user.role in {User.Role.HEAD, User.Role.VICE}:

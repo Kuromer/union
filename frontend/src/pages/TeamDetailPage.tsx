@@ -716,9 +716,14 @@ export const TeamDetailPage: React.FC = () => {
                 checked={tAssignWholeTeam}
                 onChange={(e) => setTAssignWholeTeam(e.target.checked)}
               />
-              <span>إسناد المهمة تلقائياً لجميع أعضاء التيم</span>
+              <span>إسناد المهمة تلقائياً لجميع أعضاء التيم (الأعضاء فقط)</span>
             </label>
-            {!tAssignWholeTeam && (
+            {tAssignWholeTeam ? (
+              <div className="alert alert-info" style={{ marginTop: 6, marginBottom: 0 }}>
+                سيتم إسناد المهمة إلى الأعضاء فقط بدون الهيد والفايس والاستشاري والـ HR (
+                {members.filter((m: any) => m.is_active && !m.is_frozen && m.role === "MEMBER").length} عضو).
+              </div>
+            ) : (
               <div style={{ maxHeight: 130, overflowY: "auto", border: "1px solid var(--border-color)", borderRadius: 8, padding: 8, marginTop: 6 }}>
                 {members.filter((m: any) => m.is_active && !m.is_frozen).map((m: any) => (
                   <label key={m.id} style={{ display: "flex", gap: 8, marginBottom: 4 }}>

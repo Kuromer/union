@@ -27,7 +27,7 @@ class UserManager(BaseUserManager):
     def create_superuser(self, username, email, password=None, **extra_fields):
         extra_fields.setdefault("is_staff", True)
         extra_fields.setdefault("is_superuser", True)
-        extra_fields.setdefault("role", User.Role.PRESIDENT)
+        extra_fields.setdefault("role", User.Role.MEMBER)
         extra_fields.setdefault("team", None)
         extra_fields.setdefault("full_name", username)
         extra_fields.setdefault("must_change_password", False)
@@ -99,17 +99,20 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def clean(self):
         super().clean()
+        if self.role == self.Role.PRESIDENT and (self.is_staff or self.is_superuser):
+            raise ValidationError({"is_superuser": "رئيس الاتحاد لا يمتلك صلاحيات الدخول إلى لوحة Django Admin."})
+
         no_team_roles = {self.Role.PRESIDENT, self.Role.VICE_PRESIDENT}
 
         if self.role in no_team_roles:
             if self.team_id is not None:
                 raise ValidationError({"team": "رئيس الاتحاد ونائب الرئيس لا ينتميان لتيم محدد."})
-        else:
+        elif not self.is_superuser:
             if self.team_id is None:
                 raise ValidationError({"team": "يجب تحديد التيم لهذا الدور."})
 
-        if self.is_active:
-            qs = User.objects.filter(is_active=True).exclude(pk=self.pk)
+        if self.is_active and not self.is_superuser:
+            qs = User.objects.filter(is_active=True, is_superuser=False).exclude(pk=self.pk)
             if self.role == self.Role.PRESIDENT and qs.filter(role=self.Role.PRESIDENT).exists():
                 raise ValidationError({"role": "يوجد رئيس اتحاد نشط بالفعل."})
             if self.role == self.Role.VICE_PRESIDENT and qs.filter(role=self.Role.VICE_PRESIDENT).exists():
