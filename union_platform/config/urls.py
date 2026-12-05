@@ -21,22 +21,34 @@ class HealthCheckView(APIView):
         return Response({"status": "ok", "service": "union-platform-api"})
 
 
-class SpaAssetView(View):
-    def get(self, request, asset_path: str):
-        assets_root = (Path(settings.FRONTEND_DIST_DIR) / "assets").resolve()
-        target = (assets_root / asset_path).resolve()
-        if not str(target).startswith(str(assets_root)) or not target.is_file():
-            raise Http404("Asset not found")
-        mime, _ = mimetypes.guess_type(str(target))
-        return FileResponse(open(target, "rb"), content_type=mime or "application/octet-stream")
+class FrontendStaticView(View):
+    """Serve pure HTML/CSS/JS assets directly from frontend/ without any build step."""
+
+    subdir = ""
+
+    def get(self, request, file_path: str):
+        base_root = (Path(settings.FRONTEND_DIR) / self.subdir).resolve()
+        target = (base_root / file_path).resolve()
+        if not str(target).startswith(str(base_root)) or not target.is_file():
+            raise Http404("File not found")
+        ext = target.suffix.lower()
+        if ext == ".js":
+            content_type = "application/javascript; charset=utf-8"
+        elif ext == ".css":
+            content_type = "text/css; charset=utf-8"
+        else:
+            content_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        return FileResponse(open(target, "rb"), content_type=content_type)
 
 
-class SpaEntryView(View):
+class FrontendEntryView(View):
+    """Serve frontend/index.html directly for all non-API SPA routes."""
+
     def get(self, request):
-        index_file = Path(settings.FRONTEND_DIST_DIR) / "index.html"
+        index_file = Path(settings.FRONTEND_DIR) / "index.html"
         if not index_file.is_file():
             return HttpResponse(
-                "Frontend bundle not built yet. Run `npm run build` in frontend/.",
+                "Frontend index.html not found.",
                 status=503,
                 content_type="text/plain; charset=utf-8",
             )
@@ -66,6 +78,7 @@ urlpatterns = [
     path("api/schema/", SpectacularAPIView.as_view(permission_classes=[]), name="schema"),
     path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema", permission_classes=[]), name="swagger-ui"),
     path("api/redoc/", SpectacularRedocView.as_view(url_name="schema", permission_classes=[]), name="redoc"),
-    path("assets/<path:asset_path>", SpaAssetView.as_view(), name="spa-assets"),
-    re_path(r"^(?!api/|admin/|static/).*$", SpaEntryView.as_view(), name="spa-entry"),
+    path("css/<path:file_path>", FrontendStaticView.as_view(subdir="css"), name="frontend-css"),
+    path("js/<path:file_path>", FrontendStaticView.as_view(subdir="js"), name="frontend-js"),
+    re_path(r"^(?!api/|admin/|static/|css/|js/).*$", FrontendEntryView.as_view(), name="spa-entry"),
 ]

@@ -7,16 +7,13 @@ from common.models import BaseModel
 
 class Event(BaseModel):
     class Type(models.TextChoices):
-        CTF = "CTF", "CTF"
         WORKSHOP = "WORKSHOP", "ورشة عمل"
         SEMINAR = "SEMINAR", "ندوة"
-        TRIP = "TRIP", "رحلة"
         OTHER = "OTHER", "أخرى"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         PLANNING = "PLANNING", "قيد التخطيط"
-        CONFIRMED = "CONFIRMED", "مؤكدة"
         DONE = "DONE", "منتهية"
         CANCELLED = "CANCELLED", "ملغاة"
 
@@ -39,6 +36,10 @@ class Event(BaseModel):
 
     class Meta:
         ordering = ["-start_datetime"]
+        indexes = [
+            models.Index(fields=["status", "-start_datetime"]),
+            models.Index(fields=["start_datetime", "end_datetime"]),
+        ]
 
     def clean(self):
         super().clean()
@@ -76,6 +77,10 @@ class EventChecklistItem(BaseModel):
 
     class Meta:
         ordering = ["is_done", "due_date", "created_at"]
+        indexes = [
+            models.Index(fields=["event", "is_done", "due_date"]),
+            models.Index(fields=["event", "team"]),
+        ]
 
 
 class EventLogisticsItem(BaseModel):
@@ -106,3 +111,7 @@ class EventLogisticsItem(BaseModel):
 
     class Meta:
         ordering = ["created_at"]
+        indexes = [
+            models.Index(fields=["event", "created_at"]),
+            models.Index(fields=["event", "status"]),
+        ]

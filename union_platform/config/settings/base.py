@@ -118,7 +118,7 @@ PROTECTED_MEDIA_ROOT = Path(
     env("PROTECTED_MEDIA_ROOT", default=str(BASE_DIR / "protected_uploads"))
 )
 PROTECTED_MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
-FRONTEND_DIST_DIR = BASE_DIR.parent / "frontend" / "dist"
+FRONTEND_DIR = BASE_DIR.parent / "frontend"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

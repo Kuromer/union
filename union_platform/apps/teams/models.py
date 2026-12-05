@@ -10,6 +10,9 @@ class Team(BaseModel):
 
     class Meta:
         ordering = ["code"]
+        indexes = [
+            models.Index(fields=["is_active", "code"]),
+        ]
 
     def __str__(self):
         return f"{self.code} - {self.name}"

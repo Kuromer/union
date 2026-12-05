@@ -23,6 +23,10 @@ class Partner(BaseModel):
 
     class Meta:
         ordering = ["-start_date", "name"]
+        indexes = [
+            models.Index(fields=["is_archived", "start_date", "end_date"]),
+            models.Index(fields=["-start_date", "name"]),
+        ]
 
     @property
     def computed_status(self) -> str:
@@ -53,3 +57,6 @@ class PartnerContractFile(BaseModel):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["partner", "-created_at"]),
+        ]

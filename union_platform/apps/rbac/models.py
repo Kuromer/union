@@ -33,6 +33,9 @@ class RolePermission(BaseModel):
     class Meta:
         unique_together = ("role", "permission")
         ordering = ["role", "permission__code"]
+        indexes = [
+            models.Index(fields=["role", "scope"]),
+        ]
 
     def __str__(self):
         return f"{self.role} -> {self.permission.code} ({self.scope})"

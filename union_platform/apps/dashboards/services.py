@@ -194,7 +194,7 @@ def _events_overview_summary():
     total = Event.objects.exclude(status=Event.Status.CANCELLED).count()
     done = Event.objects.filter(status=Event.Status.DONE).count()
     upcoming = Event.objects.filter(
-        status__in=[Event.Status.PLANNING, Event.Status.CONFIRMED],
+        status__in=[Event.Status.DRAFT, Event.Status.PLANNING],
         end_datetime__gte=timezone.now(),
     ).count()
     from apps.events.models import EventChecklistItem

@@ -51,6 +51,11 @@ class Transaction(BaseModel):
 
     class Meta:
         ordering = ["-date", "-created_at"]
+        indexes = [
+            models.Index(fields=["is_void", "type", "date"]),
+            models.Index(fields=["is_void", "-date", "-created_at"]),
+            models.Index(fields=["event", "is_void", "type"]),
+        ]
 
     def clean(self):
         super().clean()

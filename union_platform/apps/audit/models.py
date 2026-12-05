@@ -53,6 +53,11 @@ class AuditLog(models.Model):
         ordering = ["-created_at"]
         indexes = [
             models.Index(fields=["created_at", "actor", "model"]),
+            models.Index(fields=["-created_at"]),
+            models.Index(fields=["actor", "-created_at"]),
+            models.Index(fields=["model", "-created_at"]),
+            models.Index(fields=["action", "-created_at"]),
+            models.Index(fields=["model", "object_id"]),
         ]
 
     def save(self, *args, **kwargs):
@@ -114,6 +119,11 @@ class ChangeRequest(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["status", "-created_at"]),
+            models.Index(fields=["requested_by", "status", "-created_at"]),
+            models.Index(fields=["target_model", "target_object_id"]),
+        ]
 
     def __str__(self):
         return f"{self.action} {self.target_model} [{self.status}]"

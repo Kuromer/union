@@ -25,6 +25,10 @@ class ScoringPeriod(BaseModel):
 
     class Meta:
         ordering = ["-start_date"]
+        indexes = [
+            models.Index(fields=["status", "-start_date"]),
+            models.Index(fields=["start_date", "end_date"]),
+        ]
 
     def clean(self):
         super().clean()
@@ -48,6 +52,9 @@ class Criterion(BaseModel):
     class Meta:
         ordering = ["kind", "name"]
         unique_together = ("name", "kind")
+        indexes = [
+            models.Index(fields=["kind", "is_active", "name"]),
+        ]
 
     def clean(self):
         super().clean()
@@ -71,6 +78,9 @@ class HRScore(BaseModel):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["period", "-created_at"]),
+        ]
         constraints = [
             models.UniqueConstraint(fields=["period", "member"], name="unique_hr_score_per_period_member")
         ]
@@ -107,6 +117,10 @@ class HeadScore(BaseModel):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["period", "status"]),
+            models.Index(fields=["head", "period"]),
+        ]
         constraints = [
             models.UniqueConstraint(fields=["period", "member"], name="unique_head_score_per_period_member")
         ]
@@ -141,6 +155,10 @@ class TaskScore(BaseModel):
 
     class Meta:
         ordering = ["-updated_at"]
+        indexes = [
+            models.Index(fields=["period", "kind", "member"]),
+            models.Index(fields=["task", "kind"]),
+        ]
         constraints = [
             models.UniqueConstraint(fields=["task", "member", "kind"], name="unique_task_score_per_member_kind")
         ]

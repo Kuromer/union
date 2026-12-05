@@ -23,10 +23,16 @@ class Task(BaseModel):
 
     class Meta:
         ordering = ["deadline", "-created_at"]
+        indexes = [
+            models.Index(fields=["team", "is_archived", "deadline"]),
+            models.Index(fields=["is_archived", "deadline"]),
+            models.Index(fields=["event", "is_archived"]),
+        ]
 
     @property
     def overall_status(self) -> str:
-        statuses = list(self.assignments.values_list("status", flat=True))
+        # Read via `.all()` so prefetched `assignments` cache is reused without extra SQL queries.
+        statuses = [a.status for a in self.assignments.all()]
         if not statuses:
             return "NEW"
         if all(s == TaskAssignment.Status.ACCEPTED for s in statuses):
@@ -43,12 +49,11 @@ class Task(BaseModel):
     def is_overdue(self) -> bool:
         if self.is_archived or self.deadline >= timezone.now():
             return False
-        assigns = self.assignments.all()
-        if not assigns.exists():
+        assigns = list(self.assignments.all())
+        if not assigns:
             return True
-        return assigns.exclude(
-            status__in=[TaskAssignment.Status.ACCEPTED, TaskAssignment.Status.SUBMITTED]
-        ).exists()
+        done_statuses = {TaskAssignment.Status.ACCEPTED, TaskAssignment.Status.SUBMITTED}
+        return any(a.status not in done_statuses for a in assigns)
 
     def __str__(self):
         return f"{self.title} ({self.team.code})"
@@ -80,6 +85,10 @@ class TaskAssignment(BaseModel):
     class Meta:
         unique_together = ("task", "assignee")
         ordering = ["assigned_at"]
+        indexes = [
+            models.Index(fields=["assignee", "status"]),
+            models.Index(fields=["task", "status"]),
+        ]
 
     def __str__(self):
         return f"{self.task.title} -> {self.assignee.full_name} ({self.status})"
@@ -98,6 +107,9 @@ class TaskSubmission(BaseModel):
     class Meta:
         ordering = ["-version"]
         unique_together = ("assignment", "version")
+        indexes = [
+            models.Index(fields=["assignment", "-submitted_at"]),
+        ]
 
 
 class SubmissionReview(BaseModel):
@@ -124,6 +136,9 @@ class TaskStatusHistory(BaseModel):
 
     class Meta:
         ordering = ["changed_at"]
+        indexes = [
+            models.Index(fields=["assignment", "changed_at"]),
+        ]
 
 
 class TaskComment(BaseModel):
@@ -136,3 +151,6 @@ class TaskComment(BaseModel):
 
     class Meta:
         ordering = ["created_at"]
+        indexes = [
+            models.Index(fields=["task", "is_deleted", "created_at"]),
+        ]

@@ -93,12 +93,12 @@ def _obj_owner_ids(obj) -> set:
             ids.add(val)
     if hasattr(obj, "assignments"):
         try:
-            ids.update(obj.assignments.values_list("assignee_id", flat=True))
+            ids.update(a.assignee_id for a in obj.assignments.all())
         except Exception:
             pass
     if hasattr(obj, "task") and hasattr(obj.task, "assignments"):
         try:
-            ids.update(obj.task.assignments.values_list("assignee_id", flat=True))
+            ids.update(a.assignee_id for a in obj.task.assignments.all())
         except Exception:
             pass
     return ids

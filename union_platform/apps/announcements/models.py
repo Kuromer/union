@@ -25,6 +25,10 @@ class Announcement(BaseModel):
 
     class Meta:
         ordering = ["-is_pinned", "-created_at"]
+        indexes = [
+            models.Index(fields=["is_deleted", "-is_pinned", "-created_at"]),
+            models.Index(fields=["publish_at", "expires_at"]),
+        ]
 
     def clean(self):
         super().clean()
@@ -42,6 +46,9 @@ class AnnouncementRead(BaseModel):
 
     class Meta:
         unique_together = ("announcement", "user")
+        indexes = [
+            models.Index(fields=["user", "announcement"]),
+        ]
 
 
 class Notification(BaseModel):
@@ -73,6 +80,10 @@ class Notification(BaseModel):
 
     class Meta:
         ordering = ["is_read", "-created_at"]
+        indexes = [
+            models.Index(fields=["recipient", "is_read", "-created_at"]),
+            models.Index(fields=["recipient", "-created_at"]),
+        ]
 
 
 class NotificationLog(BaseModel):

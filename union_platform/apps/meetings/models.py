@@ -32,6 +32,12 @@ class Meeting(BaseModel):
 
     class Meta:
         ordering = ["-date", "-start_time"]
+        indexes = [
+            models.Index(fields=["-date", "-start_time"]),
+            models.Index(fields=["team", "-date"]),
+            models.Index(fields=["type", "status", "-date"]),
+            models.Index(fields=["status", "date"]),
+        ]
 
     def clean(self):
         super().clean()
@@ -55,7 +61,7 @@ class Minutes(BaseModel):
     decisions = models.JSONField(default=list)
     action_items = models.JSONField(default=list)
     next_meeting = models.DateField(null=True, blank=True)
-    status = models.CharField(max_length=10, choices=Status.choices, default=Status.DRAFT)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.DRAFT, db_index=True)
     written_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="written_minutes"
     )

@@ -93,6 +93,12 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     class Meta:
         ordering = ["full_name", "username"]
+        indexes = [
+            models.Index(fields=["team", "is_active", "is_frozen"]),
+            models.Index(fields=["role", "is_active"]),
+            models.Index(fields=["team", "role", "is_active"]),
+            models.Index(fields=["full_name"]),
+        ]
 
     def __str__(self):
         return f"{self.full_name} ({self.role})"
@@ -145,6 +151,10 @@ class HRAssignment(BaseModel):
 
     class Meta:
         ordering = ["-start_date"]
+        indexes = [
+            models.Index(fields=["hr_user", "is_active"]),
+            models.Index(fields=["monitored_team", "is_active"]),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["monitored_team"],

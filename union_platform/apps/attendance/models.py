@@ -29,6 +29,11 @@ class AttendanceRecord(BaseModel):
 
     class Meta:
         ordering = ["-recorded_at"]
+        indexes = [
+            models.Index(fields=["user", "status", "recorded_at"]),
+            models.Index(fields=["meeting", "status"]),
+            models.Index(fields=["event", "status"]),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["user", "meeting"],
