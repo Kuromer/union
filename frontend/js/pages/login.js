@@ -1,9 +1,9 @@
 import { apiRequest } from "../api.js";
-import { login, refreshMe } from "../auth.js";
+import { authState, login, logout, refreshMe } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
 import { renderThemeToggleHtml, toggleTheme } from "../theme.js";
-import { esc } from "../ui.js";
+import { esc, showToast } from "../ui.js";
 
 export async function renderLoginPage(container) {
   container.innerHTML = `
@@ -84,52 +84,102 @@ export async function renderLoginPage(container) {
 }
 
 export async function renderChangePasswordPage(container) {
+  const u = authState.user;
   container.innerHTML = `
     <div class="auth-page">
-      <div class="auth-card">
-        <div style="display:flex;align-items:center;gap:11px;margin-bottom:14px">
-          <img src="/assets/union-logo.png" alt="شعار الاتحاد" class="brand-logo" style="width:38px;height:38px" />
-          <div>
-            <h1 style="margin:0;font-size:18px;font-weight:700">تغيير كلمة المرور الإلزامي</h1>
-            <div style="font-size:12px;color:var(--text-muted)">منصة اتحاد الطلاب (UNION Platform)</div>
-          </div>
+      <div style="width:100%;max-width:440px">
+        <div class="row-between" style="margin-bottom:14px">
+          <button type="button" id="cp-logout-btn" class="btn btn-ghost btn-sm">${icon("logout", 14)} تسجيل الخروج</button>
+          <span id="cp-theme-slot">${renderThemeToggleHtml()}</span>
         </div>
-        <p style="margin:0 0 18px;font-size:13px;color:var(--text-muted)">
-          يرجى تعيين كلمة مرور شخصية قوية قبل متابعة استخدام المنصة.
-        </p>
-        <div id="cp-error"></div>
-        <form id="cp-form" class="stack-md">
-          <div class="field">
-            <label class="label">كلمة المرور المؤقتة الحالية</label>
-            <input class="input" type="password" name="old_password" required />
+
+        <div class="auth-card">
+          <div style="display:flex;align-items:center;gap:11px;margin-bottom:14px">
+            <img src="/assets/union-logo.png" alt="شعار الاتحاد" class="brand-logo" style="width:38px;height:38px" />
+            <div>
+              <h1 style="margin:0;font-size:18px;font-weight:700">تغيير كلمة المرور الأولية</h1>
+              <div style="font-size:12px;color:var(--text-muted)">منصة اتحاد الطلاب (UNION Platform)</div>
+            </div>
           </div>
-          <div class="field">
-            <label class="label">كلمة المرور الجديدة</label>
-            <input class="input" type="password" name="new_password" required minlength="8" />
+          <div class="alert alert-info" style="margin-bottom:14px;font-size:13px">
+            ${u?.full_name ? `أهلاً بك يا <strong>${esc(u.full_name)}</strong>. ` : ""}لإكمال تفعيل حسابك، يرجى تغيير كلمة المرور الأولية وتعيين كلمة مرور جديدة خاصة بك.
           </div>
-          <button type="submit" class="btn btn-primary btn-lg">حفظ ومتابعة</button>
-        </form>
+          <div id="cp-error"></div>
+          <form id="cp-form" class="stack-md">
+            <div class="field">
+              <label class="label">كلمة المرور الأولية الحالية</label>
+              <input class="input" type="password" name="old_password" required autocomplete="current-password" placeholder="أدخل كلمة المرور الأولية" />
+            </div>
+            <div class="field">
+              <label class="label">كلمة المرور الجديدة</label>
+              <input class="input" type="password" name="new_password" required minlength="8" autocomplete="new-password" placeholder="8 أحرف/أرقام على الأقل" />
+            </div>
+            <div class="field">
+              <label class="label">تأكيد كلمة المرور الجديدة</label>
+              <input class="input" type="password" name="confirm_password" required minlength="8" autocomplete="new-password" placeholder="أعد إدخال كلمة المرور الجديدة" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-lg" id="cp-submit-btn">حفظ كلمة المرور والدخول</button>
+          </form>
+        </div>
       </div>
     </div>
   `;
 
+  container.querySelector("#cp-theme-slot")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-action='toggle-theme']");
+    if (!btn) return;
+    toggleTheme(e, () => {
+      const slot = container.querySelector("#cp-theme-slot");
+      if (slot) slot.innerHTML = renderThemeToggleHtml();
+    });
+  });
+
+  container.querySelector("#cp-logout-btn")?.addEventListener("click", async () => {
+    await logout();
+    navigate("/login");
+  });
+
   container.querySelector("#cp-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const errEl = container.querySelector("#cp-error");
+    const submitBtn = container.querySelector("#cp-submit-btn");
     errEl.innerHTML = "";
     const fd = new FormData(e.target);
+    const oldPwd = String(fd.get("old_password") || "");
+    const newPwd = String(fd.get("new_password") || "");
+    const confirmPwd = String(fd.get("confirm_password") || "");
+
+    if (newPwd !== confirmPwd) {
+      errEl.innerHTML = `<div class="alert alert-error" style="margin-bottom:12px">كلمتا المرور الجديدتان غير متطابقتين.</div>`;
+      return;
+    }
+    if (newPwd === oldPwd) {
+      errEl.innerHTML = `<div class="alert alert-error" style="margin-bottom:12px">كلمة المرور الجديدة يجب أن تختلف عن كلمة المرور الأولية.</div>`;
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = "جاري الحفظ...";
     try {
-      await apiRequest("/auth/change-password", {
+      const res = await apiRequest("/auth/change-password", {
         method: "POST",
         body: JSON.stringify({
-          old_password: String(fd.get("old_password") || ""),
-          new_password: String(fd.get("new_password") || ""),
+          old_password: oldPwd,
+          new_password: newPwd,
         }),
       });
-      await refreshMe();
+      if (res?.user) {
+        authState.user = res.user;
+      } else {
+        await refreshMe();
+      }
+      showToast("تم تعيين كلمة المرور الجديدة بنجاح.", "success");
       navigate("/");
     } catch (err) {
       errEl.innerHTML = `<div class="alert alert-error" style="margin-bottom:12px">${esc(err.message)}</div>`;
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "حفظ كلمة المرور والدخول";
     }
   });
 }

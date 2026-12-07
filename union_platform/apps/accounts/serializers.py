@@ -27,6 +27,13 @@ class ChangePasswordSerializer(serializers.Serializer):
             raise serializers.ValidationError(list(exc.messages))
         return value
 
+    def validate(self, attrs):
+        if attrs.get("old_password") and attrs.get("new_password") == attrs.get("old_password"):
+            raise serializers.ValidationError(
+                {"new_password": ["كلمة المرور الجديدة يجب أن تختلف عن كلمة المرور المؤقتة."]}
+            )
+        return attrs
+
 
 class ResetPasswordSerializer(serializers.Serializer):
     temporary_password = serializers.CharField(write_only=True)

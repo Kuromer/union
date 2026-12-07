@@ -99,7 +99,11 @@ export async function renderUsersTeamsPage(container) {
             !isEdit
               ? `<div class="grid-2">
                   <div class="field"><label class="label">اسم المستخدم (Username)</label><input class="input" name="username" required /></div>
-                  <div class="field"><label class="label">كلمة المرور المؤقتة</label><input class="input" type="password" name="password" required minlength="8" /></div>
+                  <div class="field">
+                    <label class="label">كلمة المرور الأولية (المؤقتة)</label>
+                    <input class="input" type="password" name="password" required minlength="8" placeholder="8 أحرف فأكثر" />
+                    <div style="font-size:11.5px;color:var(--text-muted);margin-top:4px">سيُطلب من المستخدم تغييرها فور أول تسجيل دخول.</div>
+                  </div>
                 </div>`
               : ""
           }
@@ -612,15 +616,42 @@ export async function renderUsersTeamsPage(container) {
     });
 
     container.querySelectorAll(".usr-reset").forEach((b) => {
-      b.addEventListener("click", async () => {
-        const pwd = window.prompt("أدخل كلمة المرور المؤقتة الجديدة (8 أحرف فأكثر):");
-        if (!pwd || pwd.length < 8) return;
-        try {
-          await apiRequest(`/users/${b.dataset.id}/reset-password/`, { method: "POST", body: JSON.stringify({ temporary_password: pwd }) });
-          showToast("تم تعيين كلمة المرور المؤقتة.", "success");
-        } catch (err) {
-          showToast(err.message, "error");
-        }
+      b.addEventListener("click", () => {
+        const target = users.find((x) => String(x.id) === String(b.dataset.id));
+        openModal(
+          `تعيين كلمة مرور أولية — ${target?.full_name || ""}`,
+          `
+            <form id="usr-reset-form" class="stack-md">
+              <div id="usr-reset-err"></div>
+              <div class="alert alert-info">عند تسجيل دخول العضو بهذه الكلمة الأولية، ستظهر له صفحة تغيير كلمة المرور تلقائياً.</div>
+              <div class="field">
+                <label class="label">كلمة المرور الأولية الجديدة</label>
+                <input class="input" type="password" name="temporary_password" required minlength="8" placeholder="8 أحرف فأكثر" />
+              </div>
+              <div class="row-end">
+                <button type="button" class="btn btn-secondary" id="usr-reset-cancel">إلغاء</button>
+                <button type="submit" class="btn btn-primary">تعيين كلمة المرور</button>
+              </div>
+            </form>
+          `,
+          (slot) => {
+            slot.querySelector("#usr-reset-cancel")?.addEventListener("click", closeModal);
+            slot.querySelector("#usr-reset-form")?.addEventListener("submit", async (e) => {
+              e.preventDefault();
+              const pwd = String(new FormData(e.target).get("temporary_password") || "");
+              try {
+                await apiRequest(`/users/${b.dataset.id}/reset-password/`, {
+                  method: "POST",
+                  body: JSON.stringify({ temporary_password: pwd }),
+                });
+                closeModal();
+                showToast("تم تعيين كلمة المرور الأولية بنجاح.", "success");
+              } catch (err) {
+                slot.querySelector("#usr-reset-err").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+              }
+            });
+          }
+        );
       });
     });
 

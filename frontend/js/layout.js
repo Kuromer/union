@@ -10,7 +10,7 @@ let unreadCount = 0;
 let pollTimer = null;
 
 async function refreshUnreadBadge() {
-  if (!authState.user) return;
+  if (!authState.user || authState.user.must_change_password) return;
   try {
     const res = await apiRequest("/notifications/unread-count");
     unreadCount = res.unread_count || 0;

@@ -43,14 +43,41 @@ def test_frozen_user_cannot_login_or_use_existing_token(users, auth_client):
 @pytest.mark.django_db
 def test_must_change_password_blocks_other_endpoints(users, teams, auth_client):
     from rest_framework.test import APIClient
-    u = User(username="new_mem", email="new@union.test", full_name="New Mem", role=User.Role.MEMBER, team=teams["Dev"], must_change_password=True)
-    u.set_password(TEST_PASS)
-    u.save()
 
-    client = auth_client(u)
+    pres = auth_client(users["president"])
+    created = pres.post(
+        "/api/v1/users/",
+        {
+            "username": "new_mem",
+            "email": "new@union.test",
+            "password": TEST_PASS,
+            "full_name": "New Mem",
+            "role": User.Role.MEMBER,
+            "team": str(teams["Dev"].id),
+        },
+        format="json",
+    )
+    assert created.status_code == 201
+    assert created.data["must_change_password"] is True
+
+    anon = APIClient()
+    login_res = anon.post("/api/v1/auth/login", {"username": "new_mem", "password": TEST_PASS}, format="json")
+    assert login_res.status_code == 200
+    assert login_res.data["user"]["must_change_password"] is True
+
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {login_res.data['access']}")
     blocked = client.get("/api/v1/me")
     assert blocked.status_code == 403
     assert blocked.data["code"] == "PASSWORD_CHANGE_REQUIRED"
+
+    # Cannot reuse initial password as new password
+    same_pwd = client.post(
+        "/api/v1/auth/change-password",
+        {"old_password": TEST_PASS, "new_password": TEST_PASS},
+        format="json",
+    )
+    assert same_pwd.status_code == 400
 
     changed = client.post(
         "/api/v1/auth/change-password",
@@ -58,6 +85,7 @@ def test_must_change_password_blocks_other_endpoints(users, teams, auth_client):
         format="json",
     )
     assert changed.status_code == 200
+    assert changed.data["user"]["must_change_password"] is False
     assert client.get("/api/v1/me").status_code == 200
 
 

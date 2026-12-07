@@ -168,7 +168,10 @@ class ChangePasswordView(APIView):
             changes={"password": "تم التغيير"},
             request=request,
         )
-        return Response({"detail": "تم تغيير كلمة المرور بنجاح."}, status=status.HTTP_200_OK)
+        return Response(
+            {"detail": "تم تغيير كلمة المرور بنجاح.", "user": MeSerializer(user).data},
+            status=status.HTTP_200_OK,
+        )
 
 
 class MeView(APIView):
