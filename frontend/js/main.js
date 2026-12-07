@@ -19,6 +19,7 @@ import { renderMeetingsPage } from "./pages/meetings.js";
 import { renderMyTeamPage } from "./pages/myTeam.js";
 import { renderPartnershipsPage } from "./pages/partnerships.js";
 import { renderProfilePage } from "./pages/profile.js";
+import { renderRbacAdminPage } from "./pages/rbacAdmin.js";
 import { renderScoringPage } from "./pages/scoring.js";
 import { renderTaskDetailPage } from "./pages/taskDetail.js";
 import { renderTasksPage } from "./pages/tasks.js";
@@ -72,6 +73,7 @@ registerRoute("/scoring", renderScoringPage);
 registerRoute("/finance", renderFinancePage, { requiredPermission: "finance.view" });
 registerRoute("/partnerships", renderPartnershipsPage, { requiredPermission: "partner.view" });
 registerRoute("/change-requests", renderChangeRequestsPage, { requiredPermission: "changerequest.view" });
+registerRoute("/rbac", renderRbacAdminPage, { requiredPermission: "rbac.view" });
 registerRoute("/audit-logs", renderAuditLogsPage, { requiredPermission: "audit.view" });
 registerRoute("/profile", renderProfilePage);
 

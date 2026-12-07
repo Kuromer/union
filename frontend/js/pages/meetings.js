@@ -1,5 +1,5 @@
 import { apiRequest } from "../api.js";
-import { authState, can } from "../auth.js";
+import { authState, can, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
 import { badge, closeModal, emptyState, esc, fmtDate, loadingBox, openModal, showToast, statusBadge } from "../ui.js";
@@ -8,7 +8,7 @@ export async function renderMeetingsPage(container) {
   const user = authState.user;
   const isVP = user?.role === "VICE_PRESIDENT";
   const canManage = can("meeting.create") || isVP;
-  const canMultiTeamScope = ["PRESIDENT", "VICE_PRESIDENT", "HEAD_HR"].includes(user?.role);
+  const canMultiTeamScope = isPresidentLike(user) || ["VICE_PRESIDENT", "HEAD_HR"].includes(user?.role);
 
   let scopeFilter = "all"; // all | union | team
   let teamFilter = "";

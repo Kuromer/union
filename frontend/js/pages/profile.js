@@ -1,11 +1,11 @@
 import { apiRequest, fetchProtectedBlob } from "../api.js";
-import { authState, refreshMe } from "../auth.js";
+import { authState, isPresidentLike, refreshMe } from "../auth.js";
 import { icon } from "../icons.js";
 import { badge, esc, showToast } from "../ui.js";
 
 export async function renderProfilePage(container) {
   let user = authState.user;
-  const canEditPhone = user?.role === "PRESIDENT" || user?.role === "VICE_PRESIDENT";
+  const canEditPhone = isPresidentLike(user) || user?.role === "VICE_PRESIDENT";
   let courses = Array.isArray(user?.enrolled_courses) ? [...user.enrolled_courses] : [];
   let avatarUrl = "";
 

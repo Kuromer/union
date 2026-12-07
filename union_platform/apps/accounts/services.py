@@ -10,7 +10,7 @@ def blacklist_user_tokens(user):
 
 
 @transaction.atomic
-def freeze_user(user, reason: str, by=None):
+def freeze_user(user, reason: str, by=None, requested_by=None, change_request_id=None):
     """
     Freeze a user account immediately, revoke refresh tokens, log in AuditLog,
     and notify President, Head of user's team, HR monitor, and the user.
@@ -27,12 +27,23 @@ def freeze_user(user, reason: str, by=None):
 
     blacklist_user_tokens(user)
 
+    changes = {"reason": reason, "by_system": by is None}
+    if requested_by is not None:
+        changes.update(
+            {
+                "requested_by_id": str(requested_by.pk),
+                "requested_by_name": requested_by.full_name,
+                "requested_by_role": requested_by.get_role_display(),
+            }
+        )
+    if change_request_id is not None:
+        changes["change_request_id"] = str(change_request_id)
     log_action(
         actor=by,
         action="FREEZE",
         model="accounts.User",
         object_id=user.pk,
-        changes={"reason": reason, "by_system": by is None},
+        changes=changes,
     )
 
     recipients = set()
@@ -66,7 +77,7 @@ def freeze_user(user, reason: str, by=None):
 
 
 @transaction.atomic
-def unfreeze_user(user, by):
+def unfreeze_user(user, by, requested_by=None, change_request_id=None):
     """Unfreeze a user account and reset absence counter baseline."""
     from apps.audit.services import log_action
 
@@ -87,11 +98,22 @@ def unfreeze_user(user, by):
         ]
     )
 
+    changes = {"absence_reset_at": now.isoformat()}
+    if requested_by is not None:
+        changes.update(
+            {
+                "requested_by_id": str(requested_by.pk),
+                "requested_by_name": requested_by.full_name,
+                "requested_by_role": requested_by.get_role_display(),
+            }
+        )
+    if change_request_id is not None:
+        changes["change_request_id"] = str(change_request_id)
     log_action(
         actor=by,
         action="UNFREEZE",
         model="accounts.User",
         object_id=user.pk,
-        changes={"absence_reset_at": now.isoformat()},
+        changes=changes,
     )
     return user

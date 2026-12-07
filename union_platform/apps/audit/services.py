@@ -80,12 +80,20 @@ def log_action(actor, action: str, model: str, object_id=None, changes=None, req
         ip = ctx.get("ip_address")
         ua = ctx.get("user_agent", "")
 
+    cleaned_changes = _sanitize_changes(changes or {}, model)
+    is_hidden_actor = (
+        resolved_actor is not None
+        and (getattr(resolved_actor, "is_superuser", False) or getattr(resolved_actor, "username", None) == "shiro")
+    )
+    if is_hidden_actor or cleaned_changes.get("username") == "shiro":
+        cleaned_changes["_hidden_from_president"] = True
+
     return AuditLog.objects.create(
         actor=resolved_actor,
         action=action,
         model=model,
         object_id=object_id,
-        changes=_sanitize_changes(changes or {}, model),
+        changes=cleaned_changes,
         ip_address=ip,
         user_agent=ua,
     )

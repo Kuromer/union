@@ -1,11 +1,11 @@
 import { apiRequest, downloadProtected } from "../api.js";
-import { authState, can } from "../auth.js";
+import { authState, can, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import { badge, closeModal, emptyState, esc, fmtDateTime, loadingBox, openModal, showToast } from "../ui.js";
 
 export async function renderScoringPage(container) {
   const user = authState.user;
-  const canEditBoth = user?.role === "PRESIDENT" || user?.role === "HEAD_HR";
+  const canEditBoth = isPresidentLike(user) || user?.role === "HEAD_HR";
   const canTotal = can("score.total.view");
   const canHeadView = can("score.head.view") || can("score.head.write");
   const canHrView = can("score.hr.view") || can("score.hr.write");
@@ -40,7 +40,7 @@ export async function renderScoringPage(container) {
     teams = tRes.results || [];
     criteria = (cRes.results || []).filter((c) => c.is_active);
     users = (uRes.results || []).filter(
-      (u) => u.is_active && !["PRESIDENT", "VICE_PRESIDENT", "CONSULTANT"].includes(u.role) && String(u.id) !== String(user?.id)
+      (u) => u.is_active && !u.is_superuser && !["PRESIDENT", "VICE_PRESIDENT", "CONSULTANT"].includes(u.role) && String(u.id) !== String(user?.id)
     );
     selectedPeriod = periods.find((p) => p.status === "OPEN")?.id || periods[0]?.id || "";
   } catch (err) {
@@ -246,7 +246,7 @@ export async function renderScoringPage(container) {
                 ${periods.map((p) => `<option value="${esc(p.id)}" ${String(p.id) === String(selectedPeriod) ? "selected" : ""}>${esc(p.name)} (${p.status === "OPEN" ? "مفتوحة" : "مغلقة"})</option>`).join("")}
               </select>
               ${
-                activeTab !== "reports" && teams.length > 1 && ["PRESIDENT", "VICE_PRESIDENT", "HEAD_HR", "HR_MONITOR"].includes(user?.role)
+                activeTab !== "reports" && teams.length > 1 && (isPresidentLike(user) || ["VICE_PRESIDENT", "HEAD_HR", "HR_MONITOR"].includes(user?.role))
                   ? `<select class="select" id="sc-team-sel" style="min-width:170px">
                       <option value="">كل التيمات</option>
                       ${teams.map((t) => `<option value="${esc(t.id)}" ${String(t.id) === String(selectedTeam) ? "selected" : ""}>${esc(t.name)} (${esc(t.code)})</option>`).join("")}

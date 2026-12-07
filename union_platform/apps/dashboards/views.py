@@ -14,10 +14,11 @@ class PresidentDashboardView(APIView):
     required_permission = "dashboard.president"
 
     def get(self, request):
-        key = "dashboard:president:v2"
+        is_super = bool(getattr(request.user, "is_superuser", False))
+        key = "dashboard:superuser:v2" if is_super else "dashboard:president:v2"
         data = cache.get(key)
         if data is None:
-            data = build_president_dashboard()
+            data = build_president_dashboard(viewer_is_superuser=is_super)
             cache.set(key, data, timeout=10)
         return Response(data)
 

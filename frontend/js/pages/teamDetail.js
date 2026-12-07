@@ -1,5 +1,5 @@
 import { apiRequest } from "../api.js";
-import { authState } from "../auth.js";
+import { authState, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
 import { badge, closeModal, esc, fmtDate, fmtDateTime, loadingBox, openModal, showToast, statCard, statusBadge } from "../ui.js";
@@ -17,7 +17,7 @@ export async function renderTeamDetailPage(container, params) {
   const teamId = params.id;
   const me = authState.user;
   const canAssign =
-    me?.role === "PRESIDENT" ||
+    isPresidentLike(me) ||
     me?.role === "HEAD_HR" ||
     (me?.role === "CONSULTANT" && String(me?.team) === String(teamId));
 

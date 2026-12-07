@@ -1,5 +1,5 @@
 import { apiRequest } from "../api.js";
-import { authState, can } from "../auth.js";
+import { authState, can, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import {
   badge,
@@ -170,7 +170,7 @@ export async function renderEventsPage(container) {
 
       const evTeams = ev.teams || [];
       const editableTeams =
-        user?.role === "PRESIDENT" ? evTeams : evTeams.filter((t) => String(t.id) === String(user?.team));
+        isPresidentLike(user) ? evTeams : evTeams.filter((t) => String(t.id) === String(user?.team));
       const canManageHere = canItemsManage && editableTeams.length > 0;
 
       slot.innerHTML = `
@@ -198,7 +198,7 @@ export async function renderEventsPage(container) {
                     checklist.length
                       ? checklist
                           .map((c) => {
-                            const canToggle = canItemsManage && (user?.role === "PRESIDENT" || String(c.team) === String(user?.team));
+                            const canToggle = canItemsManage && (isPresidentLike(user) || String(c.team) === String(user?.team));
                             return `
                               <div class="row-between" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle)">
                                 <label style="display:flex;align-items:center;gap:9px;cursor:pointer;flex:1">
@@ -229,19 +229,19 @@ export async function renderEventsPage(container) {
                   }
                   <div class="table-wrap">
                     <table class="table">
-                      <thead><tr><th>الصنف</th><th>التيم</th><th>الكمية</th>${user?.role !== "MEMBER" ? `<th>التكلفة المقدرة</th>` : ""}<th>الحالة</th><th></th></tr></thead>
+                      <thead><tr><th>الصنف</th><th>التيم</th><th>الكمية</th>${user?.is_superuser || user?.role !== "MEMBER" ? `<th>التكلفة المقدرة</th>` : ""}<th>الحالة</th><th></th></tr></thead>
                       <tbody>
                         ${
                           logistics.length
                             ? logistics
                                 .map((l) => {
-                                  const canDel = canItemsManage && (user?.role === "PRESIDENT" || String(l.team) === String(user?.team));
+                                  const canDel = canItemsManage && (isPresidentLike(user) || String(l.team) === String(user?.team));
                                   return `
                                     <tr>
                                       <td><strong>${esc(l.name)}</strong>${l.supplier ? `<div style="font-size:11.5px;color:var(--text-muted)">${esc(l.supplier)}</div>` : ""}</td>
                                       <td>${badge(esc(l.team_code || "عام"), "cyan")}</td>
                                       <td>${esc(l.quantity)}</td>
-                                      ${user?.role !== "MEMBER" ? `<td>${esc(l.estimated_cost ?? "—")}</td>` : ""}
+                                      ${user?.is_superuser || user?.role !== "MEMBER" ? `<td>${esc(l.estimated_cost ?? "—")}</td>` : ""}
                                       <td>${statusBadge(l.status)}</td>
                                       <td>${canDel ? `<button type="button" class="btn btn-ghost btn-sm lg-del" data-id="${esc(l.id)}">${icon("trash", 14, "var(--tone-rose)")}</button>` : ""}</td>
                                     </tr>

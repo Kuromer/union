@@ -32,7 +32,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         user = getattr(self.request, "user", None)
-        if getattr(user, "role", None) == User.Role.PRESIDENT and self.request.query_params.get("include_inactive") == "true":
+        if user and getattr(user, "is_president_level", False) and self.request.query_params.get("include_inactive") == "true":
             return qs
         return qs.filter(is_active=True)
 
@@ -45,7 +45,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         from apps.accounts.serializers import UserMemberSerializer
 
         team = self.get_object()
-        if request.user.role == User.Role.MEMBER and team.id != request.user.team_id:
+        if request.user.role == User.Role.MEMBER and not request.user.is_superuser and team.id != request.user.team_id:
             raise Http404()
         members_qs = User.objects.platform_users().filter(team=team, is_active=True).select_related("team").order_by("role", "full_name")
         return Response(
@@ -74,7 +74,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
         team = self.get_object()
         actor = request.user
-        if actor.role not in {User.Role.PRESIDENT, User.Role.HEAD_HR, User.Role.CONSULTANT}:
+        if not actor.is_president_level and actor.role not in {User.Role.HEAD_HR, User.Role.CONSULTANT}:
             raise PermissionDenied("نقل الأعضاء وتغيير أدوارهم متاح لرئيس الاتحاد أو الاستشاري (داخل تيمه) أو Head HR بموافقة الرئيس.")
 
         user_id = request.data.get("user_id")
@@ -198,7 +198,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         user = request.user
 
         # Scope check for non-global roles
-        if user.role == User.Role.MEMBER:
+        if user.role == User.Role.MEMBER and not user.is_superuser:
             raise PermissionDenied("تفاصيل التيم المتقدمة غير متاحة لهذا الدور.")
         if user.role in {User.Role.HEAD, User.Role.CONSULTANT, User.Role.VICE} and user.team_id != team.id:
             raise Http404()
@@ -209,8 +209,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             if not is_monitored and user.team_id != team.id:
                 raise Http404()
 
-        can_view_private = user.role in {
-            User.Role.PRESIDENT,
+        can_view_private = user.is_president_level or user.role in {
             User.Role.VICE_PRESIDENT,
             User.Role.HEAD,
             User.Role.VICE,
@@ -228,7 +227,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                 "role_display": m.get_role_display(),
                 "is_active": m.is_active,
                 "is_frozen": m.is_frozen,
-                "frozen_reason": m.frozen_reason if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT} else "",
+                "frozen_reason": m.frozen_reason if (user.is_president_level or user.role == User.Role.VICE_PRESIDENT) else "",
                 "open_tasks_count": open_tasks,
                 "unexcused_absences": get_unexcused_count_since_reset(m),
             }
@@ -297,7 +296,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
         scoring_data = None
         scoring_periods = []
-        if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
+        if user.is_president_level or user.role in {User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
             ensure_current_scoring_period()
             all_periods = list(ScoringPeriod.objects.all().order_by("-start_date"))
             scoring_periods = [
@@ -324,7 +323,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                         period,
                         team_id=team.id,
                         include_breakdown=True,
-                        include_draft_head=(user.role == User.Role.PRESIDENT),
+                        include_draft_head=user.is_president_level,
                     ),
                 }
 

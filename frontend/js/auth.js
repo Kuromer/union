@@ -14,6 +14,14 @@ export function canAny(...perms) {
   return perms.some((p) => can(p));
 }
 
+export function isSuperuser(u = authState.user) {
+  return Boolean(u?.is_superuser);
+}
+
+export function isPresidentLike(u = authState.user) {
+  return Boolean(u?.is_superuser || u?.role === "PRESIDENT");
+}
+
 export async function refreshMe() {
   const { access } = getTokens();
   if (!access) {

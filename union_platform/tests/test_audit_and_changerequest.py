@@ -82,6 +82,20 @@ def test_vp_read_only_and_change_request_approval(users, teams, auth_client):
     )
     assert blank_freeze.status_code == 202
     assert blank_freeze.data["change_request"]["reason"] == ""
+    assert pres_client.post(f"/api/v1/change-requests/{blank_freeze.data['change_request']['id']}/approve/", {}, format="json").status_code == 200
+
+    # AuditLog API exposes BOTH requester (مقدم الطلب) and executor (المنفذ)
+    audit_rows = pres_client.get("/api/v1/audit-logs/").data["results"]
+    approve_task_log = next(r for r in audit_rows if r["action"] == "APPROVE" and r["object_id"] == str(cr_id))
+    assert approve_task_log["requested_by_name"] == users["vp"].full_name
+    assert approve_task_log["executed_by_name"] == users["president"].full_name
+    assert approve_task_log["execution_mode"] == "REQUESTED"
+    assert approve_task_log["request_reason"] == "مهمة مقترحة من النائب"
+
+    freeze_log = next(r for r in audit_rows if r["action"] == "FREEZE" and r["object_id"] == str(users["member_dev"].id))
+    assert freeze_log["requested_by_name"] == users["head_hr"].full_name
+    assert freeze_log["executed_by_name"] == users["president"].full_name
+    assert freeze_log["execution_mode"] == "REQUESTED"
 
 
 @pytest.mark.django_db

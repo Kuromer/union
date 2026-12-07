@@ -66,7 +66,7 @@ def _scoped_tasks_queryset(user):
     qs = Task.objects.select_related("team", "event", "created_by").prefetch_related(
         "assignments__assignee", "attachments"
     )
-    if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
+    if user.is_president_level or user.role in {User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
         return qs
     if user.role in {User.Role.CONSULTANT, User.Role.HEAD, User.Role.VICE}:
         return qs.filter(team_id=user.team_id) if user.team_id else qs.none()
@@ -114,7 +114,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         data = request.data.copy()
-        if request.user.role != User.Role.PRESIDENT and not data.get("team") and request.user.team_id:
+        if not request.user.is_president_level and not data.get("team") and request.user.team_id:
             data["team"] = str(request.user.team_id)
         serializer = TaskWriteSerializer(data=data, context={"request": request})
         serializer.is_valid(raise_exception=True)
@@ -151,7 +151,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                 u = User.objects.platform_users().filter(pk=uid).first()
                 if not u or not u.is_active or u.is_frozen:
                     return Response({"code": "VALIDATION_ERROR", "detail": "المستخدم غير متاح للإسناد."}, status=status.HTTP_400_BAD_REQUEST)
-                if request.user.role != User.Role.PRESIDENT and u.team_id != task.team_id:
+                if not request.user.is_president_level and u.team_id != task.team_id:
                     return Response({"code": "VALIDATION_ERROR", "detail": "المستخدم ليس من نفس تيم المهمة."}, status=status.HTTP_400_BAD_REQUEST)
                 assignment, created = TaskAssignment.objects.get_or_create(
                     task=task, assignee=u, defaults={"created_by": request.user}
@@ -200,7 +200,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
         # Submissions & status history per assignment
         assignments = list(task.assignments.select_related("assignee").all())
-        if user.role == User.Role.MEMBER:
+        if user.role == User.Role.MEMBER and not user.is_superuser:
             assignments = [a for a in assignments if a.assignee_id == user.pk]
 
         submissions_by_assignment = {}
@@ -208,7 +208,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         for a in assignments:
             subs = a.submissions.prefetch_related("reviews__reviewer").all()
             submissions_by_assignment[str(a.id)] = TaskSubmissionSerializer(subs, many=True).data
-            if user.role != User.Role.MEMBER:
+            if user.role != User.Role.MEMBER or user.is_superuser:
                 hist = a.status_history.select_related("changed_by").all()
                 history_by_assignment[str(a.id)] = TaskStatusHistorySerializer(hist, many=True).data
 
@@ -221,18 +221,18 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             )
 
         can_mark_completion = has_perm(user, "task.review") and (
-            user.role == User.Role.PRESIDENT or task.team_id == user.team_id
+            user.is_president_level or task.team_id == user.team_id
         )
         can_rate_head = has_perm(user, "score.head.write") and (
-            user.role in {User.Role.PRESIDENT, User.Role.HEAD_HR} or task.team_id == user.team_id
+            user.is_president_level or user.role == User.Role.HEAD_HR or task.team_id == user.team_id
         )
         can_rate_hr = has_perm(user, "score.hr.write") and (
-            user.role in {User.Role.PRESIDENT, User.Role.HEAD_HR} or task.team_id in monitored_ids
+            user.is_president_level or user.role == User.Role.HEAD_HR or task.team_id in monitored_ids
         )
 
         # Role-isolated TaskScore rows
         visible_kinds = set()
-        if user.role in {User.Role.PRESIDENT, User.Role.HEAD_HR}:
+        if user.is_president_level or user.role == User.Role.HEAD_HR:
             visible_kinds = {Criterion.Kind.HEAD, Criterion.Kind.HR}
         elif user.role in {User.Role.HEAD, User.Role.CONSULTANT} and task.team_id == user.team_id:
             visible_kinds = {Criterion.Kind.HEAD}
@@ -285,7 +285,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="mark-completion")
     def mark_completion(self, request, pk=None):
         task = self.get_object()
-        if request.user.role != User.Role.PRESIDENT and task.team_id != request.user.team_id:
+        if not request.user.is_president_level and task.team_id != request.user.team_id:
             raise Http404()
 
         records = request.data.get("records")
@@ -368,7 +368,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         from apps.scoring.services import ensure_scoring_period_for_date
 
         user = request.user
-        if kind == "HEAD" and user.role not in {User.Role.PRESIDENT, User.Role.HEAD_HR} and task.team_id != user.team_id:
+        if kind == "HEAD" and not (user.is_president_level or user.role == User.Role.HEAD_HR) and task.team_id != user.team_id:
             raise Http404()
         if kind == "HR" and user.role == User.Role.HR_MONITOR:
             monitored_ids = set(
@@ -378,7 +378,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                 raise Http404()
 
         period = ensure_scoring_period_for_date(task.deadline.date())
-        if period.status == ScoringPeriod.Status.CLOSED and user.role != User.Role.PRESIDENT:
+        if period.status == ScoringPeriod.Status.CLOSED and not user.is_president_level:
             raise ConflictError("فترة التقييم لهذا الشهر مغلقة.")
 
         records = request.data.get("records")
@@ -494,6 +494,14 @@ class AssignmentStartView(APIView):
             changed_by=request.user,
             created_by=request.user,
         )
+        log_action(
+            actor=request.user,
+            action="UPDATE",
+            model="tasks.Task",
+            object_id=assignment.task_id,
+            changes={"detail": f"بدء تنفيذ المهمة: {assignment.task.title}"},
+            request=request,
+        )
         return Response(TaskAssignmentSerializer(assignment).data)
 
 
@@ -538,6 +546,14 @@ class AssignmentSubmitView(APIView):
                 related_model="tasks.Task",
                 related_id=assignment.task_id,
             )
+        log_action(
+            actor=request.user,
+            action="UPDATE",
+            model="tasks.Task",
+            object_id=assignment.task_id,
+            changes={"detail": f"تسليم المهمة: {assignment.task.title} (نسخة {submission.version})"},
+            request=request,
+        )
         return Response(TaskSubmissionSerializer(submission).data, status=status.HTTP_201_CREATED)
 
 
@@ -555,7 +571,7 @@ class AssignmentHistoryView(APIView):
 
     def get(self, request, assignment_id):
         assignment = _get_scoped_assignment(request.user, assignment_id)
-        if request.user.role == User.Role.MEMBER:
+        if request.user.role == User.Role.MEMBER and not request.user.is_superuser:
             raise PermissionDenied("غير مسموح بعرض سجل الحالات.")
         history = assignment.status_history.select_related("changed_by").all()
         return Response(TaskStatusHistorySerializer(history, many=True).data)
@@ -584,7 +600,7 @@ class SubmissionAcceptView(APIView):
             pk=submission_id,
         )
         assignment = submission.assignment
-        if request.user.role != User.Role.PRESIDENT and assignment.task.team_id != request.user.team_id:
+        if not request.user.is_president_level and assignment.task.team_id != request.user.team_id:
             raise Http404()
         if assignment.status != TaskAssignment.Status.SUBMITTED:
             raise ConflictError("لا يمكن قبول مهمة ليست في حالة تم التسليم.")
@@ -617,6 +633,14 @@ class SubmissionAcceptView(APIView):
             related_model="tasks.Task",
             related_id=assignment.task_id,
         )
+        log_action(
+            actor=request.user,
+            action="APPROVE",
+            model="tasks.Task",
+            object_id=assignment.task_id,
+            changes={"detail": f"اعتماد تسليم {assignment.assignee.full_name} للمهمة: {assignment.task.title}"},
+            request=request,
+        )
         return Response(TaskAssignmentSerializer(assignment).data)
 
 
@@ -629,7 +653,7 @@ class SubmissionReturnView(APIView):
             pk=submission_id,
         )
         assignment = submission.assignment
-        if request.user.role != User.Role.PRESIDENT and assignment.task.team_id != request.user.team_id:
+        if not request.user.is_president_level and assignment.task.team_id != request.user.team_id:
             raise Http404()
         if assignment.status != TaskAssignment.Status.SUBMITTED:
             raise ConflictError("لا يمكن إرجاع مهمة ليست في حالة تم التسليم.")
@@ -663,6 +687,14 @@ class SubmissionReturnView(APIView):
             body=f"ملاحظات المراجع: {ser.validated_data['notes']}",
             related_model="tasks.Task",
             related_id=assignment.task_id,
+        )
+        log_action(
+            actor=request.user,
+            action="REJECT",
+            model="tasks.Task",
+            object_id=assignment.task_id,
+            changes={"detail": f"إرجاع تسليم {assignment.assignee.full_name}: {ser.validated_data['notes']}"},
+            request=request,
         )
         return Response(TaskAssignmentSerializer(assignment).data)
 
@@ -702,6 +734,14 @@ class TaskCommentsView(APIView):
                 related_model="tasks.Task",
                 related_id=task.pk,
             )
+        log_action(
+            actor=request.user,
+            action="CREATE",
+            model="tasks.Task",
+            object_id=task.pk,
+            changes={"detail": f"تعليق على {task.title}: {comment.body[:80]}"},
+            request=request,
+        )
         return Response(TaskCommentSerializer(comment).data, status=status.HTTP_201_CREATED)
 
 
@@ -727,7 +767,7 @@ class CommentDetailView(APIView):
         comment = get_object_or_404(TaskComment.objects.select_related("task"), pk=comment_id)
         if not _scoped_tasks_queryset(request.user).filter(pk=comment.task_id).exists():
             raise Http404()
-        can_moderate = request.user.role == User.Role.PRESIDENT or (
+        can_moderate = request.user.is_president_level or (
             request.user.role in {User.Role.HEAD, User.Role.CONSULTANT}
             and comment.task.team_id == request.user.team_id
         )
@@ -760,7 +800,7 @@ class CalendarView(APIView):
 
         requested_team = request.query_params.get("team")
         allowed_team_ids = None
-        if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
+        if user.is_president_level or user.role in {User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
             if requested_team:
                 allowed_team_ids = [requested_team]
         elif user.role == User.Role.HR_MONITOR:

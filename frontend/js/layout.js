@@ -1,5 +1,5 @@
 import { apiRequest } from "./api.js";
-import { authState, can, canAny, logout } from "./auth.js";
+import { authState, can, canAny, isPresidentLike, isSuperuser, logout } from "./auth.js";
 import { icon } from "./icons.js";
 import { navigate } from "./router.js";
 import { renderThemeToggleHtml, toggleTheme } from "./theme.js";
@@ -95,8 +95,9 @@ export function renderShell(currentPath) {
   const user = authState.user;
   const role = user?.role;
   const appEl = document.getElementById("app");
-  const isPresident = role === "PRESIDENT";
-  const isMember = role === "MEMBER";
+  const isPresident = isPresidentLike(user);
+  const isSuper = isSuperuser(user);
+  const isMember = role === "MEMBER" && !isSuper;
 
   const navGroups = [
     {
@@ -133,14 +134,15 @@ export function renderShell(currentPath) {
     {
       title: "الحوكمة والحساب",
       items: [
-        // Strictly visible ONLY to President (`changerequest.view` is President-only)
+        // Strictly visible ONLY to President / Superuser (`changerequest.view`)
         {
           to: "/change-requests",
           label: "طلبات التعديل والموافقات",
           ico: "fileDiff",
           show: isPresident && can("changerequest.view"),
         },
-        { to: "/audit-logs", label: "سجل العمليات", ico: "shield", show: can("audit.view") },
+        { to: "/rbac", label: "صلاحيات الأدوار (RBAC)", ico: "key", show: isSuper },
+        { to: "/audit-logs", label: isSuper ? "سجل العمليات والـ IP" : "سجل العمليات", ico: "shield", show: can("audit.view") },
         { to: "/profile", label: "حسابي", ico: "user", show: true },
       ],
     },
@@ -205,6 +207,7 @@ export function renderShell(currentPath) {
               ${icon("menu", 17)}
             </button>
             ${badge(esc(user?.role_display), "violet")}
+            ${isSuper ? badge("إدارة عليا + تتبع IP", "emerald") : ""}
             ${user?.team_code ? badge(`تيم ${esc(user.team_code)}`, "cyan") : ""}
             ${role === "VICE_PRESIDENT" ? badge("عرض شامل + اقتراحات للرئيس", "amber") : ""}
             ${role === "VICE" ? badge("قراءة ومتابعة التيم فقط", "blue") : ""}

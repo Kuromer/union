@@ -1,5 +1,5 @@
 import { apiRequest } from "../api.js";
-import { authState } from "../auth.js";
+import { authState, isPresidentLike, isSuperuser } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
 import { badge, esc, fmtDate, fmtDateTime, loadingBox, progressBar, statCard, statusBadge } from "../ui.js";
@@ -22,7 +22,7 @@ export async function renderDashboardPage(container) {
   container.innerHTML = loadingBox("جاري تحميل لوحة التحكم...");
 
   try {
-    if (role === "PRESIDENT") {
+    if (isPresidentLike(user)) {
       kind = "president";
       payload = await apiRequest("/dashboards/president");
     } else if (role === "VICE_PRESIDENT") {
@@ -59,6 +59,8 @@ export async function renderDashboardPage(container) {
   // ===================== PRESIDENT / VICE PRESIDENT =====================
   if (kind === "president" || kind === "vp") {
     const isPres = kind === "president";
+    const isSuper = isSuperuser(user);
+    const sp = payload.superuser_panel || null;
     const ut = payload.users_teams || {};
     const tk = payload.tasks || {};
     const tp = payload.team_performance || {};
@@ -79,12 +81,54 @@ export async function renderDashboardPage(container) {
           <div class="page-title-wrap">
             <div class="page-icon">${icon("dashboard", 18)}</div>
             <div>
-              <h1 class="page-title">${isPres ? "لوحة تحكم رئيس الاتحاد" : "لوحة تحكم نائب رئيس الاتحاد"}</h1>
-              <div class="page-subtitle">ملخص الأداء والمؤشرات الحية لجميع قطاعات الاتحاد</div>
+              <h1 class="page-title">${isSuper ? "لوحة تحكم الإدارة العليا (shiro)" : isPres ? "لوحة تحكم رئيس الاتحاد" : "لوحة تحكم نائب رئيس الاتحاد"}</h1>
+              <div class="page-subtitle">${isSuper ? "صلاحيات Django Admin الكاملة بتنظيم المنصة وسجل شامل مع الـ IP — معزول عن سجل رئيس الاتحاد" : "ملخص الأداء والمؤشرات الحية لجميع قطاعات الاتحاد"}</div>
             </div>
           </div>
-          ${!isPres ? badge("عرض شامل · المقترحات تُرفع للرئيس", "amber") : ""}
+          ${isSuper ? badge("Superuser · صلاحيات شاملة", "violet") : !isPres ? badge("عرض شامل · المقترحات تُرفع للرئيس", "amber") : ""}
         </div>
+
+        ${
+          isSuper && sp
+            ? `<div class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">أدوات الإدارة العليا (صلاحيات Django Admin)</h2>
+                    <div class="page-subtitle">عناوين IP الفريدة آخر 7 أيام: ${esc(sp.unique_ips_7d ?? 0)} · قواعد الصلاحيات: ${esc(sp.rbac_rules_count ?? 0)} · تعيينات HR النشطة: ${esc(sp.hr_assignments_count ?? 0)}</div>
+                  </div>
+                  <div class="row" style="gap:8px;flex-wrap:wrap">
+                    <a href="/rbac" data-link="/rbac" class="btn btn-secondary btn-sm">${icon("key", 14)} مصفوفة الصلاحيات</a>
+                    <a href="/users" data-link="/users" class="btn btn-secondary btn-sm">${icon("users", 14)} الأعضاء وتعيينات HR</a>
+                    <a href="/audit-logs" data-link="/audit-logs" class="btn btn-primary btn-sm">${icon("shield", 14)} سجل العمليات والـ IP</a>
+                  </div>
+                </div>
+                ${
+                  (sp.recent_logs_with_ip || []).length
+                    ? `<div class="table-wrap" style="margin-top:10px">
+                        <table class="table">
+                          <thead><tr><th>المستخدم</th><th>العملية</th><th>القسم</th><th>عنوان الـ IP</th><th>الوقت</th></tr></thead>
+                          <tbody>
+                            ${sp.recent_logs_with_ip
+                              .map(
+                                (r) => `
+                                <tr>
+                                  <td><strong>${esc(r.actor_name)}</strong></td>
+                                  <td>${badge(esc(r.action_label), "violet")}</td>
+                                  <td><span style="font-size:12.5px;color:var(--text-muted)">${esc(r.model)}</span></td>
+                                  <td><code style="font-size:12px">${esc(r.ip_address)}</code></td>
+                                  <td style="font-size:12px;color:var(--text-muted)">${esc(fmtDateTime(r.created_at))}</td>
+                                </tr>
+                              `
+                              )
+                              .join("")}
+                          </tbody>
+                        </table>
+                      </div>`
+                    : ""
+                }
+              </div>`
+            : ""
+        }
 
         <div class="grid-stats">
           ${statCard({

@@ -106,6 +106,10 @@ class User(AbstractBaseUser, PermissionsMixin):
     def __str__(self):
         return f"{self.full_name} ({self.role})"
 
+    @property
+    def is_president_level(self) -> bool:
+        return bool(self.is_superuser or self.role == self.Role.PRESIDENT)
+
     def clean(self):
         super().clean()
         if self.role == self.Role.PRESIDENT and (self.is_staff or self.is_superuser):

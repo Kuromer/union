@@ -246,13 +246,12 @@ class HeadScoreSerializer(serializers.ModelSerializer):
         period = attrs.get("period", getattr(self.instance, "period", None))
         member = attrs.get("member", getattr(self.instance, "member", None))
 
-        if period and period.status == ScoringPeriod.Status.CLOSED and actor.role != User.Role.PRESIDENT:
+        if period and period.status == ScoringPeriod.Status.CLOSED and not actor.is_president_level:
             raise ConflictError("الفترة مغلقة ولا يمكن تعديل السكور.")
 
-        if self.instance and self.instance.status == HeadScore.Status.SUBMITTED and actor.role not in {
-            User.Role.PRESIDENT,
-            User.Role.HEAD_HR,
-        }:
+        if self.instance and self.instance.status == HeadScore.Status.SUBMITTED and not (
+            actor.is_president_level or actor.role == User.Role.HEAD_HR
+        ):
             raise ConflictError("تم إرسال سكور الهيد ولا يمكن تعديله بعد الإرسال.")
 
         if member and member.pk == actor.pk:
@@ -261,7 +260,7 @@ class HeadScoreSerializer(serializers.ModelSerializer):
         if member and member.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.CONSULTANT}:
             raise serializers.ValidationError({"member": "لا يتم تقييم الرئيس أو النائب أو الاستشاريين."})
 
-        if member and actor.role not in {User.Role.PRESIDENT, User.Role.HEAD_HR} and actor.team_id != member.team_id:
+        if member and not (actor.is_president_level or actor.role == User.Role.HEAD_HR) and actor.team_id != member.team_id:
             raise serializers.ValidationError({"member": "يمكنك تقييم أعضاء تيمك فقط."})
 
         if not self.instance and period and member:

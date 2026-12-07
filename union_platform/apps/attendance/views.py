@@ -32,7 +32,7 @@ class AttendanceFilter(django_filters.FilterSet):
 
 def _scoped_attendance_queryset(user):
     qs = AttendanceRecord.objects.select_related("user", "user__team", "meeting", "event", "recorded_by")
-    if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
+    if user.is_president_level or user.role in {User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
         return qs
     if user.role == User.Role.HR_MONITOR:
         monitored_ids = list(

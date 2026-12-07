@@ -31,7 +31,7 @@ class AnnouncementViewSet(viewsets.ModelViewSet):
         qs = super().get_queryset()
         user = self.request.user
         now = timezone.now()
-        if user.role == User.Role.PRESIDENT:
+        if user.is_president_level:
             return qs
         qs = qs.filter(Q(publish_at__isnull=True) | Q(publish_at__lte=now)).filter(
             Q(expires_at__isnull=True) | Q(expires_at__gt=now)

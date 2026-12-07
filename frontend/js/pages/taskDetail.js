@@ -1,5 +1,5 @@
 import { apiRequest, downloadProtected } from "../api.js";
-import { authState, can } from "../auth.js";
+import { authState, can, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
 import {
@@ -67,7 +67,7 @@ export async function renderTaskDetailPage(container, params) {
           <div class="grid-2">
             <div class="field">
               <label class="label">التيم</label>
-              <select class="select" name="team" id="td-edit-team" ${!["PRESIDENT", "VICE_PRESIDENT"].includes(user?.role) ? "disabled" : ""}>
+              <select class="select" name="team" id="td-edit-team" ${!(isPresidentLike(user) || user?.role === "VICE_PRESIDENT") ? "disabled" : ""}>
                 ${teams.map((t) => `<option value="${esc(t.id)}" ${String(t.id) === String(task.team) ? "selected" : ""}>${esc(t.name)} (${esc(t.code)})</option>`).join("")}
               </select>
             </div>
@@ -131,7 +131,7 @@ export async function renderTaskDetailPage(container, params) {
           const payload = {
             title: String(fd.get("title") || "").trim(),
             description: String(fd.get("description") || "").trim(),
-            team: ["PRESIDENT", "VICE_PRESIDENT"].includes(user?.role) ? fd.get("team") : task.team,
+            team: isPresidentLike(user) || user?.role === "VICE_PRESIDENT" ? fd.get("team") : task.team,
             event: fd.get("event") || null,
             deadline: new Date(String(fd.get("deadline"))).toISOString(),
             assign_whole_team: wholeCb.checked,
@@ -455,7 +455,7 @@ export async function renderTaskDetailPage(container, params) {
                           <div class="row" style="gap:8px">
                             <span style="font-size:11.5px;color:var(--text-muted)">${esc(fmtDateTime(c.created_at))}</span>
                             ${
-                              String(c.author) === String(user?.id) || user?.role === "PRESIDENT"
+                              String(c.author) === String(user?.id) || isPresidentLike(user)
                                 ? `<button type="button" class="btn btn-ghost btn-sm btn-del-comment" data-id="${esc(c.id)}">${icon("trash", 13, "var(--tone-rose)")}</button>`
                                 : ""
                             }

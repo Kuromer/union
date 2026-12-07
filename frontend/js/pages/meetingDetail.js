@@ -1,5 +1,5 @@
 import { apiRequest, downloadProtected, fetchProtectedBlob } from "../api.js";
-import { authState, can } from "../auth.js";
+import { authState, can, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
 import { badge, closeModal, esc, fmtDate, loadingBox, openModal, showToast, statusBadge } from "../ui.js";
@@ -9,7 +9,7 @@ export async function renderMeetingDetailPage(container, params) {
   const user = authState.user;
   const canMinutes = can("meeting.minutes");
   const canAttendance = can("attendance.record");
-  const canSeeMinutesFile = ["HR_MONITOR", "HEAD_HR", "PRESIDENT", "VICE_PRESIDENT"].includes(user?.role);
+  const canSeeMinutesFile = isPresidentLike(user) || ["HR_MONITOR", "HEAD_HR", "VICE_PRESIDENT"].includes(user?.role);
 
   let details = null;
 
@@ -100,7 +100,7 @@ export async function renderMeetingDetailPage(container, params) {
     const summary = details.attendance_summary;
     const invited = m.invited_details || [];
     const canEditThisMinutes =
-      canMinutes && (["PRESIDENT", "HEAD_HR", "HR_MONITOR"].includes(user?.role) || (["HEAD", "CONSULTANT"].includes(user?.role) && String(m.team) === String(user?.team)));
+      canMinutes && (isPresidentLike(user) || ["HEAD_HR", "HR_MONITOR"].includes(user?.role) || (["HEAD", "CONSULTANT"].includes(user?.role) && String(m.team) === String(user?.team)));
 
     container.innerHTML = `
       <div class="stack-lg">

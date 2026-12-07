@@ -87,11 +87,26 @@ OPERATION_LABELS = {
 }
 
 
+SKIP_SUMMARY_KEYS = {
+    "requested_by_id",
+    "requested_by_name",
+    "requested_by_role",
+    "change_request_id",
+    "approved_from_cr",
+    "target_object_id",
+    "stripped_old_role_bindings",
+    "by_system",
+    "_hidden_from_president",
+}
+
+
 def _format_changes_summary(changes: dict) -> str:
     if not isinstance(changes, dict) or not changes:
         return "عملية مسجلة"
     parts = []
     for k, v in changes.items():
+        if k in SKIP_SUMMARY_KEYS:
+            continue
         if k == "after" and isinstance(v, dict):
             title = v.get("title") or v.get("name") or v.get("full_name") or v.get("username")
             return f"عنصر جديد: {title}" if title else "تم إنشاء عنصر جديد"
@@ -100,6 +115,15 @@ def _format_changes_summary(changes: dict) -> str:
         label = FIELD_LABELS.get(k, k)
         if isinstance(v, dict) and ("old" in v or "new" in v):
             parts.append(f"{label}: من «{v.get('old') or '-'}» إلى «{v.get('new') or '-'}»")
+        elif k == "target_model":
+            parts.append(f"القسم المستهدف: {MODEL_LABELS.get(str(v), v)}")
+        elif k == "target_action":
+            parts.append(f"الإجراء المطلوب: {ACTION_LABELS.get(str(v), v)}")
+        elif k == "review_note":
+            parts.append(f"ملاحظة المراجعة: {v}")
+        elif k == "reason":
+            if v:
+                parts.append(f"السبب: {v}")
         elif k == "detail":
             parts.append(str(v))
         elif k == "status" and isinstance(v, str):
@@ -124,12 +148,18 @@ def _format_changes_summary(changes: dict) -> str:
             parts.append("تم الحذف / التعطيل")
         else:
             parts.append(f"{label}: {v}")
-    return " | ".join(parts)
+    return " | ".join(parts) if parts else "عملية مسجلة"
 
 
 class AuditLogSerializer(serializers.ModelSerializer):
     actor_name = serializers.CharField(source="actor.full_name", read_only=True, default="النظام")
     actor_role = serializers.CharField(source="actor.get_role_display", read_only=True, default="نظام")
+    executed_by_name = serializers.CharField(source="actor.full_name", read_only=True, default="النظام")
+    executed_by_role = serializers.CharField(source="actor.get_role_display", read_only=True, default="نظام")
+    requested_by_name = serializers.SerializerMethodField()
+    requested_by_role = serializers.SerializerMethodField()
+    execution_mode = serializers.SerializerMethodField()
+    request_reason = serializers.SerializerMethodField()
     action_label = serializers.SerializerMethodField()
     model_label = serializers.SerializerMethodField()
     summary_text = serializers.SerializerMethodField()
@@ -141,6 +171,12 @@ class AuditLogSerializer(serializers.ModelSerializer):
             "actor",
             "actor_name",
             "actor_role",
+            "executed_by_name",
+            "executed_by_role",
+            "requested_by_name",
+            "requested_by_role",
+            "execution_mode",
+            "request_reason",
             "action",
             "action_label",
             "model",
@@ -154,6 +190,54 @@ class AuditLogSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    def _resolve_cr_info(self, obj):
+        cache_attr = "_resolved_cr_info"
+        cached = getattr(obj, cache_attr, None)
+        if cached is not None:
+            return cached
+        ch = obj.changes if isinstance(obj.changes, dict) else {}
+        req_name = ch.get("requested_by_name")
+        req_role = ch.get("requested_by_role")
+        reason = ch.get("reason") or ""
+        if req_name:
+            info = (req_name, req_role or "", reason)
+            setattr(obj, cache_attr, info)
+            return info
+
+        cr_id = None
+        if obj.model == "audit.ChangeRequest" and obj.object_id:
+            cr_id = str(obj.object_id)
+        else:
+            cr_id = ch.get("change_request_id") or ch.get("approved_from_cr")
+            if cr_id is not None:
+                cr_id = str(cr_id)
+
+        if cr_id:
+            cr_map = self.context.get("cr_map") or {}
+            cr = cr_map.get(cr_id)
+            if cr is None and "cr_map" not in self.context:
+                cr = ChangeRequest.objects.filter(pk=cr_id).select_related("requested_by").first()
+            if cr and cr.requested_by_id:
+                info = (cr.requested_by.full_name, cr.requested_by.get_role_display(), reason or cr.reason or "")
+                setattr(obj, cache_attr, info)
+                return info
+
+        info = (None, None, reason)
+        setattr(obj, cache_attr, info)
+        return info
+
+    def get_requested_by_name(self, obj):
+        return self._resolve_cr_info(obj)[0]
+
+    def get_requested_by_role(self, obj):
+        return self._resolve_cr_info(obj)[1]
+
+    def get_execution_mode(self, obj):
+        return "REQUESTED" if self._resolve_cr_info(obj)[0] else "DIRECT"
+
+    def get_request_reason(self, obj):
+        return self._resolve_cr_info(obj)[2] or ""
+
     def get_action_label(self, obj):
         return ACTION_LABELS.get(obj.action, obj.action)
 
@@ -162,6 +246,15 @@ class AuditLogSerializer(serializers.ModelSerializer):
 
     def get_summary_text(self, obj):
         return _format_changes_summary(obj.changes)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        is_super = bool(request and getattr(getattr(request, "user", None), "is_superuser", False))
+        if not is_super:
+            data["ip_address"] = None
+            data["user_agent"] = ""
+        return data
 
 
 def _get_target_model_and_serializer(target_model: str):

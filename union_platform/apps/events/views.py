@@ -21,7 +21,7 @@ from .serializers import (
 
 
 def _can_see_event_budget(user, event: Event) -> bool:
-    if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
+    if user.is_president_level or user.role == User.Role.VICE_PRESIDENT:
         return True
     if user.role in {User.Role.HEAD, User.Role.CONSULTANT} and user.team_id:
         return event.responsible_teams.filter(pk=user.team_id).exists()
@@ -48,7 +48,7 @@ class EventViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         user = getattr(self.request, "user", None)
-        if getattr(user, "role", None) == User.Role.MEMBER:
+        if getattr(user, "role", None) == User.Role.MEMBER and not getattr(user, "is_superuser", False):
             if not user.team_id:
                 return qs.none()
             return qs.filter(responsible_teams=user.team_id).distinct()
@@ -59,7 +59,7 @@ class EventViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         role = getattr(user, "role", None)
         if self.action in {"create", "update", "partial_update"}:
             return EventSerializer
-        if role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
+        if getattr(user, "is_president_level", False) or role == User.Role.VICE_PRESIDENT:
             return EventSerializer
         if self.action == "retrieve":
             # Checked dynamically in retrieve()
@@ -221,7 +221,7 @@ class EventLogisticsListCreateView(APIView):
         event = get_object_or_404(Event, pk=event_id)
         items = event.logistics_items.select_related("team", "responsible").all()
         data = EventLogisticsItemSerializer(items, many=True).data
-        if request.user.role == User.Role.MEMBER:
+        if request.user.role == User.Role.MEMBER and not request.user.is_superuser:
             for row in data:
                 row.pop("estimated_cost", None)
                 row.pop("actual_cost", None)

@@ -121,6 +121,8 @@ class LogoutView(APIView):
     vp_write_allowed = True
 
     def post(self, request):
+        from apps.audit.services import log_action
+
         serializer = LogoutSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -128,6 +130,14 @@ class LogoutView(APIView):
             token.blacklist()
         except TokenError:
             return Response({"code": "INVALID_TOKEN", "detail": "التوكن غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
+        log_action(
+            actor=request.user,
+            action="UPDATE",
+            model="accounts.User",
+            object_id=request.user.pk,
+            changes={"detail": "تسجيل خروج"},
+            request=request,
+        )
         return Response({"detail": "تم تسجيل الخروج بنجاح."}, status=status.HTTP_200_OK)
 
 
@@ -169,9 +179,19 @@ class MeView(APIView):
         return Response(MeSerializer(request.user).data)
 
     def patch(self, request):
+        from apps.audit.services import log_action
+
         serializer = MeUpdateSerializer(request.user, data=request.data, partial=True, context={"request": request})
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        log_action(
+            actor=request.user,
+            action="UPDATE",
+            model="accounts.User",
+            object_id=request.user.pk,
+            changes={"detail": "تحديث بيانات الملف الشخصي"},
+            request=request,
+        )
         return Response(MeSerializer(request.user).data)
 
 
@@ -226,7 +246,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         qs = User.objects.platform_users().select_related("team", "frozen_by")
-        if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
+        if user.is_president_level or user.role in {User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
             return qs
         if user.role in {User.Role.HEAD, User.Role.VICE}:
             if not user.team_id:
@@ -250,8 +270,9 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             return UserCreateSerializer
         if self.action in {"update", "partial_update"}:
             return UserAdminUpdateSerializer
-        role = getattr(self.request.user, "role", None)
-        if role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
+        user = self.request.user
+        role = getattr(user, "role", None)
+        if getattr(user, "is_president_level", False) or role == User.Role.VICE_PRESIDENT:
             return UserFullSerializer
         if role in {User.Role.HEAD, User.Role.VICE}:
             return UserTeamLeaderSerializer
@@ -262,7 +283,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         return UserMemberSerializer
 
     def _assert_manageable_target(self, actor, target, *, new_role=None, new_team_id=None):
-        if actor.role == User.Role.PRESIDENT:
+        if actor.is_president_level:
             return
         privileged_for_hr = {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.CONSULTANT}
         privileged_for_team = {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.CONSULTANT, User.Role.HEAD_HR}
@@ -375,7 +396,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             )
 
         self.perform_update(serializer)
-        out_cls = UserFullSerializer if actor.role == User.Role.PRESIDENT else UserHRSerializer
+        out_cls = UserFullSerializer if actor.is_president_level else UserHRSerializer
         return Response(out_cls(target).data)
 
     def perform_update(self, serializer):
@@ -439,7 +460,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             )
 
         freeze_user(target, reason=reason, by=request.user)
-        out_cls = UserFullSerializer if request.user.role == User.Role.PRESIDENT else UserHRSerializer
+        out_cls = UserFullSerializer if request.user.is_president_level else UserHRSerializer
         return Response(out_cls(target).data)
 
     @action(detail=True, methods=["post"])
@@ -472,7 +493,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             )
 
         unfreeze_user(target, by=request.user)
-        out_cls = UserFullSerializer if request.user.role == User.Role.PRESIDENT else UserHRSerializer
+        out_cls = UserFullSerializer if request.user.is_president_level else UserHRSerializer
         return Response(out_cls(target).data)
 
     @action(detail=True, methods=["post"])
@@ -520,7 +541,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             changes={"is_active": {"old": True, "new": False}},
             request=request,
         )
-        out_cls = UserFullSerializer if request.user.role == User.Role.PRESIDENT else UserHRSerializer
+        out_cls = UserFullSerializer if request.user.is_president_level else UserHRSerializer
         return Response(out_cls(target).data)
 
     @action(detail=True, methods=["post"], url_path="reset-password")
@@ -528,7 +549,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         from apps.audit.services import log_action
 
         target = self.get_object()
-        if request.user.role not in {User.Role.PRESIDENT, User.Role.CONSULTANT}:
+        if not request.user.is_president_level and request.user.role != User.Role.CONSULTANT:
             raise PermissionDenied("إعادة تعيين كلمة المرور المباشرة متاحة لرئيس الاتحاد والاستشاري فقط.")
         self._assert_manageable_target(request.user, target)
         serializer = ResetPasswordSerializer(

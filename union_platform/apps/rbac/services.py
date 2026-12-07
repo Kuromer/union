@@ -1,5 +1,5 @@
 from django.db import OperationalError, ProgrammingError
-from .matrix import DEFAULT_ROLE_PERMISSIONS, NONE, PERMISSIONS_CATALOG
+from .matrix import ALL, DEFAULT_ROLE_PERMISSIONS, NONE, PERMISSIONS_CATALOG
 
 
 def seed_default_rbac():
@@ -37,6 +37,8 @@ def get_perm_scope(user, perm_code: str) -> str:
         return NONE
     if not getattr(user, "is_active", True) or getattr(user, "is_frozen", False):
         return NONE
+    if getattr(user, "is_superuser", False):
+        return ALL
 
     from .models import RolePermission
 
@@ -57,6 +59,8 @@ def get_perm_scope(user, perm_code: str) -> str:
 def get_user_permissions_map(user) -> dict[str, str]:
     if not user or not getattr(user, "is_authenticated", False):
         return {}
+    if getattr(user, "is_superuser", False):
+        return {code: ALL for code, _mod, _desc in PERMISSIONS_CATALOG}
     from .models import RolePermission
 
     try:

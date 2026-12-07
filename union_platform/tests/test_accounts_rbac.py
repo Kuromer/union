@@ -231,7 +231,7 @@ def test_shiro_superuser_hidden_everywhere_and_logo_served(users, teams, auth_cl
     # 5. Hidden from audit logs
     AuditLog.objects.create(actor=shiro, action="LOGIN", model="accounts.User", changes={"username": "shiro"})
     logs = pres.get("/api/v1/audit-logs/").data["results"]
-    assert not any(l.get("actor") == str(shiro.id) or l.get("changes", {}).get("username") == "shiro" for l in logs)
+    assert not any(str(l.get("actor")) == str(shiro.id) or l.get("changes", {}).get("username") == "shiro" for l in logs)
 
     # 6. Union logo served from /assets/union-logo.png
     from django.test import Client
@@ -239,3 +239,89 @@ def test_shiro_superuser_hidden_everywhere_and_logo_served(users, teams, auth_cl
     logo_res = django_client.get("/assets/union-logo.png")
     assert logo_res.status_code == 200
     assert "image/png" in logo_res["Content-Type"]
+
+
+@pytest.mark.django_db
+def test_shiro_superuser_dashboard_admin_and_audit_ip_isolation(users, teams, auth_client):
+    from datetime import timedelta
+    from django.utils import timezone
+    from rest_framework.test import APIClient
+    from apps.rbac.models import RolePermission
+
+    shiro = User.objects.create_superuser(
+        username="shiro",
+        email="medoalsalamone@gmail.com",
+        password=TEST_PASS,
+    )
+
+    # 1. Login via normal /api/v1/auth/login -> full ALL permissions & superuser flag
+    shiro_login = APIClient().post(
+        "/api/v1/auth/login",
+        {"username": "shiro", "password": TEST_PASS},
+        format="json",
+        REMOTE_ADDR="10.20.30.40",
+    )
+    assert shiro_login.status_code == 200
+    assert shiro_login.data["user"]["is_superuser"] is True
+    assert shiro_login.data["user"]["permissions"]["rbac.view"] == "ALL"
+    assert shiro_login.data["user"]["permissions"]["finance.write"] == "ALL"
+
+    shiro_c = auth_client(shiro)
+    pres_c = auth_client(users["president"])
+    mem_c = auth_client(users["member_dev"])
+
+    # 2. shiro can view & update RBAC matrix (President gets 403 on PATCH)
+    matrix_res = shiro_c.get("/api/v1/rbac/matrix")
+    assert matrix_res.status_code == 200
+    sample_rp = next(r for r in matrix_res.data if r["role"] == User.Role.VICE and r["code"] == "task.view")
+    assert pres_c.patch("/api/v1/rbac/matrix", {"id": sample_rp["id"], "scope": "NONE"}, format="json").status_code == 403
+    upd_rp = shiro_c.patch(
+        "/api/v1/rbac/matrix",
+        {"id": sample_rp["id"], "scope": "ALL"},
+        format="json",
+        REMOTE_ADDR="10.20.30.40",
+    )
+    assert upd_rp.status_code == 200
+    assert RolePermission.objects.get(pk=sample_rp["id"]).scope == "ALL"
+
+    # 3. shiro acts on tasks; regular member acts from distinct IP
+    created_task = shiro_c.post(
+        "/api/v1/tasks/",
+        {
+            "title": "Superuser Admin Task",
+            "team": str(teams["Dev"].id),
+            "deadline": (timezone.now() + timedelta(days=3)).isoformat(),
+            "assignees": [str(users["member_dev"].id)],
+        },
+        format="json",
+        REMOTE_ADDR="10.20.30.40",
+    )
+    assert created_task.status_code == 201
+    assign_id = created_task.data["assignments"][0]["id"]
+
+    start_res = mem_c.post(f"/api/v1/assignments/{assign_id}/start", {}, format="json", REMOTE_ADDR="192.168.1.99")
+    assert start_res.status_code == 200
+
+    # 4. Separate dashboards: shiro sees superuser_panel, President does not
+    shiro_dash = shiro_c.get("/api/v1/dashboards/president").data
+    pres_dash = pres_c.get("/api/v1/dashboards/president").data
+    assert "superuser_panel" in shiro_dash
+    assert shiro_dash["superuser_panel"]["unique_ips_7d"] >= 2
+    assert "superuser_panel" not in pres_dash
+
+    # 5. President's AuditLog NEVER shows shiro's actions and hides IPs;
+    #    shiro's AuditLog shows EVERY action including actor IPs
+    pres_logs = pres_c.get("/api/v1/audit-logs/").data["results"]
+    assert not any(
+        str(r.get("actor")) == str(shiro.id)
+        or r.get("model") == "rbac.RolePermission"
+        or r.get("changes", {}).get("username") == "shiro"
+        for r in pres_logs
+    )
+    assert all(r["ip_address"] is None for r in pres_logs)
+
+    shiro_logs = shiro_c.get("/api/v1/audit-logs/").data["results"]
+    mem_log = next(r for r in shiro_logs if str(r.get("actor")) == str(users["member_dev"].id))
+    assert mem_log["ip_address"] == "192.168.1.99"
+    ip_filtered = shiro_c.get("/api/v1/audit-logs/?ip=192.168.1").data["results"]
+    assert any(r["id"] == mem_log["id"] for r in ip_filtered)

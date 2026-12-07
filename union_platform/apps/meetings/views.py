@@ -19,7 +19,7 @@ from .serializers import MeetingSerializer, MinutesSerializer
 
 def _scoped_meetings_queryset(user):
     qs = Meeting.objects.select_related("team", "event", "created_by").prefetch_related("invited")
-    if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
+    if user.is_president_level or user.role in {User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
         return qs
     if user.role == User.Role.HR_MONITOR:
         monitored_ids = list(
@@ -142,7 +142,7 @@ class MeetingMinutesView(APIView):
             raise PermissionDenied("يمكنك كتابة وتعديل محاضر اجتماعات تيمك فقط.")
         existing = getattr(meeting, "minutes", None)
         if existing and existing.status == Minutes.Status.FINAL:
-            if request.user.role not in {User.Role.PRESIDENT, User.Role.HEAD_HR}:
+            if not request.user.is_president_level and request.user.role != User.Role.HEAD_HR:
                 raise PermissionDenied("لا يمكن تعديل المحضر بعد اعتماده.")
             reason = (request.data.get("reason") or "").strip()
             if not reason:
@@ -257,7 +257,7 @@ class MeetingMinutesFileView(APIView):
             User.Role.HEAD_HR,
             User.Role.HR_MONITOR,
         }
-        if request.user.role not in allowed_roles:
+        if not request.user.is_president_level and request.user.role not in allowed_roles:
             raise PermissionDenied("عرض وتحميل ملف المحضر متاح للـ HR والرئيس ونائب الرئيس فقط.")
         meeting = get_object_or_404(_scoped_meetings_queryset(request.user), pk=meeting_id)
         minutes = getattr(meeting, "minutes", None)

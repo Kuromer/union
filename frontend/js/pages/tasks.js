@@ -1,5 +1,5 @@
 import { apiRequest } from "../api.js";
-import { authState, can } from "../auth.js";
+import { authState, can, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
 import {
@@ -88,7 +88,7 @@ export async function renderTasksPage(container) {
           <div class="grid-2">
             <div class="field">
               <label class="label">التيم</label>
-              <select class="select" name="team" id="task-form-team" ${!["PRESIDENT", "VICE_PRESIDENT"].includes(user?.role) ? "disabled" : ""}>
+              <select class="select" name="team" id="task-form-team" ${!(isPresidentLike(user) || user?.role === "VICE_PRESIDENT") ? "disabled" : ""}>
                 ${teams
                   .map(
                     (t) =>
@@ -175,7 +175,7 @@ export async function renderTasksPage(container) {
           const errEl = slot.querySelector("#task-modal-err");
           errEl.innerHTML = "";
           const fd = new FormData(e.target);
-          const teamId = ["PRESIDENT", "VICE_PRESIDENT"].includes(user?.role) ? fd.get("team") : defaultTeamId;
+          const teamId = isPresidentLike(user) || user?.role === "VICE_PRESIDENT" ? fd.get("team") : defaultTeamId;
           const payload = {
             title: String(fd.get("title") || "").trim(),
             description: String(fd.get("description") || "").trim(),
@@ -238,7 +238,7 @@ export async function renderTasksPage(container) {
             <div class="row" style="flex-wrap:wrap;gap:10px;flex:1">
               <input class="input" id="tasks-search" placeholder="ابحث بعنوان المهمة..." value="${esc(search)}" style="max-width:240px" />
               ${
-                teams.length > 1 && ["PRESIDENT", "VICE_PRESIDENT", "HEAD_HR", "HR_MONITOR"].includes(user?.role)
+                teams.length > 1 && (isPresidentLike(user) || ["VICE_PRESIDENT", "HEAD_HR", "HR_MONITOR"].includes(user?.role))
                   ? `<select class="select" id="tasks-filter-team" style="max-width:200px">
                       <option value="">كل التيمات</option>
                       ${teams
@@ -260,7 +260,7 @@ export async function renderTasksPage(container) {
               </select>
             </div>
             ${
-              user?.role !== "MEMBER"
+              user?.is_superuser || user?.role !== "MEMBER"
                 ? `<label style="display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer">
                     <input type="checkbox" id="tasks-show-archived" ${showArchived ? "checked" : ""} />
                     <span>عرض المؤرشفة</span>
@@ -296,7 +296,7 @@ export async function renderTasksPage(container) {
                               <span>التيم: <strong>${esc(t.team_code || t.team_name)}</strong></span>
                               <span>الموعد النهائي: <strong>${esc(fmtDateTime(t.deadline))}</strong></span>
                               ${t.event_title ? `<span>الفعالية: <strong>${esc(t.event_title)}</strong></span>` : ""}
-                              ${user?.role !== "MEMBER" ? `<span>المعيّنون: <strong>${totalAssign}</strong> (مقبول ${doneAssign} · قيد المراجعة ${subAssign})</span>` : ""}
+                              ${user?.is_superuser || user?.role !== "MEMBER" ? `<span>المعيّنون: <strong>${totalAssign}</strong> (مقبول ${doneAssign} · قيد المراجعة ${subAssign})</span>` : ""}
                             </div>
                           </div>
                           <div class="row" style="gap:6px;flex-shrink:0">

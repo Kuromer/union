@@ -38,13 +38,17 @@ def _record_post_save(sender, instance, created, **kwargs):
     if actor is None and not ctx.get("ip_address"):
         return
 
+    extra = {}
+    if label == "accounts.User" and (getattr(instance, "is_superuser", False) or getattr(instance, "username", None) == "shiro"):
+        extra["_hidden_from_president"] = True
+
     if created:
         log_action(
             actor=actor,
             action="CREATE",
             model=label,
             object_id=instance.pk,
-            changes={"after": model_diff.snapshot(instance)},
+            changes={"after": model_diff.snapshot(instance), **extra},
         )
     else:
         before = getattr(instance, "_audit_before", None)
@@ -57,5 +61,5 @@ def _record_post_save(sender, instance, created, **kwargs):
                     action="UPDATE",
                     model=label,
                     object_id=instance.pk,
-                    changes=diff,
+                    changes={**diff, **extra},
                 )

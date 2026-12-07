@@ -44,6 +44,11 @@ class RolePermission(BasePermission):
         if not user or not user.is_authenticated:
             return False
 
+        from apps.audit.middleware import set_audit_context
+        xff = request.META.get("HTTP_X_FORWARDED_FOR")
+        ip = xff.split(",")[0].strip() if xff else request.META.get("REMOTE_ADDR")
+        set_audit_context(user=user, ip_address=ip, user_agent=request.META.get("HTTP_USER_AGENT", ""))
+
         if getattr(user, "is_frozen", False) or not getattr(user, "is_active", True):
             raise AccountFrozenError()
 

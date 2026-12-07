@@ -22,10 +22,11 @@ from .services import log_action
 class AuditLogFilter(django_filters.FilterSet):
     from_date = django_filters.IsoDateTimeFilter(field_name="created_at", lookup_expr="gte")
     to_date = django_filters.IsoDateTimeFilter(field_name="created_at", lookup_expr="lte")
+    ip = django_filters.CharFilter(field_name="ip_address", lookup_expr="icontains")
 
     class Meta:
         model = AuditLog
-        fields = ["actor", "action", "model"]
+        fields = ["actor", "action", "model", "ip"]
 
 
 class AuditLogViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -34,13 +35,61 @@ class AuditLogViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
     required_permission = "audit.view"
     filterset_class = AuditLogFilter
     ordering_fields = ["created_at", "action", "model"]
-    search_fields = ["model", "actor__username", "actor__full_name"]
+    search_fields = ["model", "actor__username", "actor__full_name", "ip_address"]
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        items = list(page) if page is not None else list(queryset)
+        cr_ids = set()
+        for item in items:
+            ch = item.changes if isinstance(item.changes, dict) else {}
+            if item.model == "audit.ChangeRequest" and item.object_id:
+                cr_ids.add(item.object_id)
+            for key in ("change_request_id", "approved_from_cr"):
+                val = ch.get(key)
+                if val:
+                    cr_ids.add(val)
+        cr_map = {}
+        if cr_ids:
+            for cr in ChangeRequest.objects.filter(pk__in=cr_ids).select_related("requested_by"):
+                cr_map[str(cr.pk)] = cr
+        ctx = self.get_serializer_context()
+        ctx["cr_map"] = cr_map
+        serializer = self.get_serializer(items, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
+
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        ch = instance.changes if isinstance(instance.changes, dict) else {}
+        cr_ids = []
+        if instance.model == "audit.ChangeRequest" and instance.object_id:
+            cr_ids.append(instance.object_id)
+        for key in ("change_request_id", "approved_from_cr"):
+            if ch.get(key):
+                cr_ids.append(ch[key])
+        cr_map = {
+            str(cr.pk): cr
+            for cr in ChangeRequest.objects.filter(pk__in=cr_ids).select_related("requested_by")
+        } if cr_ids else {}
+        ctx = self.get_serializer_context()
+        ctx["cr_map"] = cr_map
+        return Response(self.get_serializer(instance, context=ctx).data)
 
     def get_queryset(self):
+        qs = super().get_queryset()
+        user = getattr(self.request, "user", None)
+        if getattr(user, "is_superuser", False):
+            return qs
         hidden_ids = AuditLog.objects.filter(
-            Q(actor__is_superuser=True) | Q(actor__username="shiro") | Q(changes__username="shiro")
+            Q(actor__is_superuser=True)
+            | Q(actor__username="shiro")
+            | Q(changes__username="shiro")
+            | Q(changes___hidden_from_president=True)
         ).values("pk")
-        return super().get_queryset().exclude(pk__in=hidden_ids)
+        return qs.exclude(pk__in=hidden_ids)
 
 
 class ChangeRequestViewSet(
@@ -66,8 +115,8 @@ class ChangeRequestViewSet(
     def get_queryset(self):
         qs = super().get_queryset()
         user = self.request.user
-        # Only the Union President can inspect the change requests list & details.
-        if user.role == User.Role.PRESIDENT:
+        # Only the Union President / Superuser can inspect the change requests list & details.
+        if user.is_president_level:
             return qs
         return qs.none()
 
@@ -86,11 +135,25 @@ class ChangeRequestViewSet(
                 related_id=cr.pk,
             )
 
+    @staticmethod
+    def _cr_audit_meta(cr: ChangeRequest) -> dict:
+        meta = {"change_request_id": str(cr.pk)}
+        if cr.requested_by_id:
+            meta.update(
+                {
+                    "requested_by_id": str(cr.requested_by_id),
+                    "requested_by_name": cr.requested_by.full_name,
+                    "requested_by_role": cr.requested_by.get_role_display(),
+                }
+            )
+        return meta
+
     def _apply_user_request(self, cr: ChangeRequest, request):
         from apps.tasks.models import TaskAssignment
         from apps.teams.models import Team
 
         payload = dict(cr.payload or {})
+        cr_meta = self._cr_audit_meta(cr)
         if cr.action == ChangeRequest.Action.CREATE:
             ser = UserCreateSerializer(data=payload, context={"request": request})
             ser.is_valid(raise_exception=True)
@@ -101,7 +164,7 @@ class ChangeRequestViewSet(
                 action="CREATE",
                 model="accounts.User",
                 object_id=obj.pk,
-                changes={"username": obj.username, "role": obj.role, "approved_from_cr": str(cr.pk)},
+                changes={"username": obj.username, "role": obj.role, **cr_meta},
                 request=request,
             )
             return
@@ -119,17 +182,28 @@ class ChangeRequestViewSet(
                 action="DELETE",
                 model="accounts.User",
                 object_id=target.pk,
-                changes={"is_active": {"old": True, "new": False}, "approved_from_cr": str(cr.pk)},
+                changes={"is_active": {"old": True, "new": False}, **cr_meta},
                 request=request,
             )
             return
 
         op = payload.get("operation")
         if op == "freeze":
-            freeze_user(target, reason=payload.get("reason") or cr.reason, by=request.user)
+            freeze_user(
+                target,
+                reason=payload.get("reason") or cr.reason,
+                by=request.user,
+                requested_by=cr.requested_by,
+                change_request_id=cr.pk,
+            )
             return
         if op == "unfreeze":
-            unfreeze_user(target, by=request.user)
+            unfreeze_user(
+                target,
+                by=request.user,
+                requested_by=cr.requested_by,
+                change_request_id=cr.pk,
+            )
             return
         if op == "assign_team":
             team = Team.objects.filter(pk=payload.get("team")).first()
@@ -161,7 +235,7 @@ class ChangeRequestViewSet(
                     "role": {"old": old_role, "new": new_role},
                     "team": {"old": old_team_code, "new": team.code},
                     "stripped_old_role_bindings": True,
-                    "approved_from_cr": str(cr.pk),
+                    **cr_meta,
                 },
                 request=request,
             )
@@ -175,7 +249,7 @@ class ChangeRequestViewSet(
             action="UPDATE",
             model="accounts.User",
             object_id=updated.pk,
-            changes={"approved_from_cr": str(cr.pk)},
+            changes=dict(cr_meta),
             request=request,
         )
 
@@ -245,7 +319,13 @@ class ChangeRequestViewSet(
                 action="APPROVE",
                 model="audit.ChangeRequest",
                 object_id=cr.pk,
-                changes={"target_model": cr.target_model, "target_object_id": str(cr.target_object_id)},
+                changes={
+                    "target_model": cr.target_model,
+                    "target_action": cr.action,
+                    "target_object_id": str(cr.target_object_id) if cr.target_object_id else None,
+                    "reason": cr.reason,
+                    **self._cr_audit_meta(cr),
+                },
                 request=request,
             )
 
@@ -281,7 +361,12 @@ class ChangeRequestViewSet(
             action="REJECT",
             model="audit.ChangeRequest",
             object_id=cr.pk,
-            changes={"review_note": cr.review_note},
+            changes={
+                "target_model": cr.target_model,
+                "target_action": cr.action,
+                "review_note": cr.review_note,
+                **self._cr_audit_meta(cr),
+            },
             request=request,
         )
         notify(
@@ -297,7 +382,7 @@ class ChangeRequestViewSet(
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         cr = self.get_object()
-        if cr.requested_by_id != request.user.pk and request.user.role != User.Role.PRESIDENT:
+        if cr.requested_by_id != request.user.pk and not request.user.is_president_level:
             return Response({"code": "NOT_FOUND", "detail": "غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         if cr.status != ChangeRequest.Status.PENDING:
             raise ConflictError("لا يمكن إلغاء طلب غير معلق.")

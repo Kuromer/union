@@ -112,7 +112,7 @@ class HRScoreViewSet(viewsets.ModelViewSet):
         if team_param:
             qs = qs.filter(member__team_id=team_param)
         user = self.request.user
-        if user.role in {User.Role.PRESIDENT, User.Role.HEAD_HR}:
+        if user.is_president_level or user.role == User.Role.HEAD_HR:
             return qs
         if user.role == User.Role.HR_MONITOR:
             monitored_ids = list(
@@ -183,7 +183,7 @@ class HeadScoreViewSet(viewsets.ModelViewSet):
         if team_param:
             qs = qs.filter(member__team_id=team_param)
         user = self.request.user
-        if user.role in {User.Role.PRESIDENT, User.Role.HEAD_HR}:
+        if user.is_president_level or user.role == User.Role.HEAD_HR:
             return qs
         if user.role == User.Role.HR_MONITOR:
             monitored_ids = list(
@@ -218,7 +218,8 @@ class HeadScoreViewSet(viewsets.ModelViewSet):
         score = self.get_object()
         can_submit = (
             score.head_id == request.user.pk
-            or request.user.role in {User.Role.PRESIDENT, User.Role.HEAD_HR}
+            or request.user.is_president_level
+            or request.user.role == User.Role.HEAD_HR
             or (request.user.role == User.Role.CONSULTANT and score.member.team_id == request.user.team_id)
         )
         if not can_submit:
@@ -361,7 +362,7 @@ class LeaderboardView(APIView):
             period,
             team_id=team_id,
             include_breakdown=True,
-            include_draft_head=(request.user.role == User.Role.PRESIDENT),
+            include_draft_head=request.user.is_president_level,
         )
         rows.sort(key=lambda r: (r["total_score"], r["is_complete"]), reverse=True)
         for idx, row in enumerate(rows, start=1):

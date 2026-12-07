@@ -45,7 +45,7 @@ class FreezeUserSerializer(serializers.Serializer):
 
 
 class MeSerializer(serializers.ModelSerializer):
-    role_display = serializers.CharField(source="get_role_display", read_only=True)
+    role_display = serializers.SerializerMethodField()
     team_code = serializers.CharField(source="team.code", read_only=True, default=None)
     team_name = serializers.CharField(source="team.name", read_only=True, default=None)
     monitored_team_ids = serializers.SerializerMethodField()
@@ -63,6 +63,7 @@ class MeSerializer(serializers.ModelSerializer):
             "enrolled_courses",
             "role",
             "role_display",
+            "is_superuser",
             "team",
             "team_code",
             "team_name",
@@ -77,11 +78,16 @@ class MeSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    def get_role_display(self, obj):
+        if obj.is_superuser:
+            return "المدير الأعلى (Superuser)"
+        return obj.get_role_display()
+
     def get_has_avatar(self, obj):
         return bool(obj.avatar_path)
 
     def get_monitored_team_ids(self, obj):
-        if obj.role == User.Role.HEAD_HR:
+        if obj.is_superuser or obj.role == User.Role.HEAD_HR:
             from apps.teams.models import Team
             return [str(t) for t in Team.objects.filter(is_active=True).values_list("id", flat=True)]
         if obj.role == User.Role.HR_MONITOR:
@@ -109,7 +115,7 @@ class MeUpdateSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         request = self.context.get("request")
         actor = getattr(request, "user", None) if request else None
-        if "phone" in attrs and actor and actor.role not in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
+        if "phone" in attrs and actor and not (actor.is_superuser or actor.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}):
             if attrs["phone"] != (self.instance.phone or ""):
                 raise serializers.ValidationError({"phone": "تعديل رقم الهاتف متاح لرئيس الاتحاد ونائب الرئيس فقط."})
         return attrs

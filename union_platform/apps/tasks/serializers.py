@@ -62,7 +62,7 @@ class TaskReadSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         actor = getattr(request, "user", None) if request else None
         assigns = list(obj.assignments.all())
-        if actor and actor.role == User.Role.MEMBER:
+        if actor and actor.role == User.Role.MEMBER and not actor.is_superuser:
             assigns = [a for a in assigns if a.assignee_id == actor.pk]
         return TaskAssignmentSerializer(assigns, many=True).data
 
@@ -122,7 +122,7 @@ class TaskWriteSerializer(serializers.ModelSerializer):
         actor = request.user if request else None
         team = attrs.get("team", getattr(self.instance, "team", None))
 
-        if actor and actor.role != User.Role.PRESIDENT:
+        if actor and not actor.is_president_level:
             if team and actor.team_id != team.id:
                 raise serializers.ValidationError({"team": "يمكنك إنشاء أو تعديل مهام تيمك فقط."})
 
@@ -134,7 +134,7 @@ class TaskWriteSerializer(serializers.ModelSerializer):
             for u in users:
                 if not u.is_active or u.is_frozen:
                     raise serializers.ValidationError({"assignees": f"المستخدم {u.full_name} معطل أو مجمد."})
-                if actor and actor.role != User.Role.PRESIDENT and team and u.team_id != team.id:
+                if actor and not actor.is_president_level and team and u.team_id != team.id:
                     raise serializers.ValidationError({"assignees": f"المستخدم {u.full_name} ليس من نفس تيم المهمة."})
         return attrs
 

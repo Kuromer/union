@@ -1,12 +1,12 @@
 import { apiRequest } from "../api.js";
-import { authState } from "../auth.js";
+import { authState, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
 import { badge, emptyState, esc, fmtDateTime, loadingBox } from "../ui.js";
 
 export async function renderCalendarPage(container) {
   const user = authState.user;
-  const canFilterTeams = ["PRESIDENT", "VICE_PRESIDENT", "HEAD_HR", "HR_MONITOR"].includes(user?.role);
+  const canFilterTeams = isPresidentLike(user) || ["VICE_PRESIDENT", "HEAD_HR", "HR_MONITOR"].includes(user?.role);
   const now = new Date();
   let curYear = now.getFullYear();
   let curMonth = now.getMonth();

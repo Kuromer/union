@@ -278,8 +278,10 @@ def _recent_announcements(team_id=None):
     ]
 
 
-def build_president_dashboard():
+def build_president_dashboard(viewer_is_superuser: bool = False):
     from apps.audit.models import AuditLog
+    from apps.audit.serializers import AuditLogSerializer
+    from apps.rbac.models import RolePermission
 
     pending_crs = ChangeRequest.objects.filter(status=ChangeRequest.Status.PENDING).select_related("requested_by")
     total_crs = ChangeRequest.objects.count()
@@ -290,10 +292,16 @@ def build_president_dashboard():
     att_pres = sum(a["present_count"] for a in att_teams)
 
     seven_days_ago = timezone.now() - timedelta(days=7)
-    hidden_audit_ids = AuditLog.objects.filter(
-        Q(actor__is_superuser=True) | Q(actor__username="shiro") | Q(changes__username="shiro")
-    ).values("pk")
-    visible_audit_qs = AuditLog.objects.exclude(pk__in=hidden_audit_ids)
+    if viewer_is_superuser:
+        visible_audit_qs = AuditLog.objects.all()
+    else:
+        hidden_audit_ids = AuditLog.objects.filter(
+            Q(actor__is_superuser=True)
+            | Q(actor__username="shiro")
+            | Q(changes__username="shiro")
+            | Q(changes___hidden_from_president=True)
+        ).values("pk")
+        visible_audit_qs = AuditLog.objects.exclude(pk__in=hidden_audit_ids)
     return {
         "users_teams": _users_teams_summary(),
         "tasks": _tasks_summary(),
@@ -346,6 +354,33 @@ def build_president_dashboard():
                 action=AuditLog.Action.LOGIN_FAILED, created_at__gte=seven_days_ago
             ).count(),
         },
+        **(
+            {
+                "superuser_panel": {
+                    "rbac_rules_count": RolePermission.objects.count(),
+                    "hr_assignments_count": HRAssignment.objects.filter(is_active=True).count(),
+                    "unique_ips_7d": visible_audit_qs.filter(created_at__gte=seven_days_ago)
+                    .exclude(ip_address__isnull=True)
+                    .exclude(ip_address="")
+                    .values("ip_address")
+                    .distinct()
+                    .count(),
+                    "recent_logs_with_ip": [
+                        {
+                            "id": str(log.id),
+                            "actor_name": log.actor.full_name if log.actor else "النظام",
+                            "action_label": log.get_action_display(),
+                            "model": log.model,
+                            "ip_address": log.ip_address or "—",
+                            "created_at": log.created_at.isoformat(),
+                        }
+                        for log in AuditLog.objects.select_related("actor")[:6]
+                    ],
+                }
+            }
+            if viewer_is_superuser
+            else {}
+        ),
     }
 
 
