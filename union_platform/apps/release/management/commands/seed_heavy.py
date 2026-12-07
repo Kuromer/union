@@ -147,11 +147,21 @@ class Command(BaseCommand):
                 hr_asgn = HRAssignment.objects.filter(monitored_team=t, is_active=True).select_related("hr_user").first()
                 hr_mon = hr_asgn.hr_user if hr_asgn else None
                 if not hr_mon:
+                    hr_profiles = {
+                        "PR": ("salma_tarek", "salma.tarek@union.local", "سلمى طارق"),
+                        "HR": ("mariam_adel", "mariam.adel@union.local", "مريم عادل"),
+                        "Dev": ("karim_salah", "karim.salah@union.local", "كريم صلاح"),
+                        "Media": ("yasmin_hassan", "yasmin.hassan@union.local", "ياسمين حسن"),
+                        "OR": ("ziad_gamal", "ziad.gamal@union.local", "زياد جمال"),
+                    }
+                    hr_uname, hr_email, hr_name = hr_profiles.get(
+                        code, (f"hr_member_{code.lower()}", f"hr_member_{code.lower()}@union.local", f"نور {code}")
+                    )
                     hr_mon, _ = User.objects.get_or_create(
-                        username=f"hr_monitor_{code.lower()}",
+                        username=hr_uname,
                         defaults={
-                            "email": f"hr_mon_{code.lower()}@union.local",
-                            "full_name": f"مراقب HR لتيم {code}",
+                            "email": hr_email,
+                            "full_name": hr_name,
                             "role": User.Role.HR_MONITOR,
                             "team": teams["HR"],
                             "password": shared_pwd,

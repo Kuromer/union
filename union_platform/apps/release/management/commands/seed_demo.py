@@ -100,9 +100,17 @@ class Command(BaseCommand):
             team_users[code]["vice"] = ensure_user(
                 f"vice_{code.lower()}", f"vice_{code.lower()}@union.local", f"فايس {code}", User.Role.VICE, team
             )
-            hr_mon = ensure_user(
-                f"hr_monitor_{code.lower()}", f"hr_mon_{code.lower()}@union.local", f"مراقب HR لتيم {code}", User.Role.HR_MONITOR, teams["HR"]
+            hr_profiles = {
+                "PR": ("salma_tarek", "salma.tarek@union.local", "سلمى طارق"),
+                "HR": ("mariam_adel", "mariam.adel@union.local", "مريم عادل"),
+                "Dev": ("karim_salah", "karim.salah@union.local", "كريم صلاح"),
+                "Media": ("yasmin_hassan", "yasmin.hassan@union.local", "ياسمين حسن"),
+                "OR": ("ziad_gamal", "ziad.gamal@union.local", "زياد جمال"),
+            }
+            hr_uname, hr_email, hr_name = hr_profiles.get(
+                code, (f"hr_member_{code.lower()}", f"hr_member_{code.lower()}@union.local", f"نور {code}")
             )
+            hr_mon = ensure_user(hr_uname, hr_email, hr_name, User.Role.HR_MONITOR, teams["HR"])
             team_users[code]["hr_monitor"] = hr_mon
             HRAssignment.objects.get_or_create(
                 monitored_team=team,

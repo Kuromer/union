@@ -353,5 +353,199 @@ def test_django_admin_restricted_to_superuser_not_president(users):
     assert su.is_staff is True and su.is_superuser is True
 
 
+@pytest.mark.django_db
+def test_hr_assignment_permissions_and_swapping(auth_client, teams, users):
+    from apps.accounts.models import HRAssignment, User
+    from apps.rbac.services import seed_default_rbac
+
+    seed_default_rbac()
+
+    su = User.objects.create_superuser(
+        username="shiro_hr_test",
+        email="shiro_hr_test@union.local",
+        password="StrongPassword#2026!",
+    )
+    hr_b = User.objects.create_user(
+        username="noura_samir",
+        email="noura.samir@union.local",
+        password="StrongPassword#2026!",
+        full_name="نورة سمير",
+        role=User.Role.HR_MONITOR,
+        team=teams["HR"],
+        must_change_password=False,
+    )
+
+    # Non-authorized roles (CONSULTANT, HEAD, HR_MONITOR, MEMBER) cannot create/modify/delete HR assignments
+    for key in ("consultant_dev", "head_dev", "hr_mon_dev", "member_dev"):
+        c = auth_client(users[key])
+        res = c.post(
+            "/api/v1/hr-assignments/",
+            {"hr_user": str(hr_b.id), "monitored_team": str(teams["PR"].id), "replace_active": True},
+            format="json",
+        )
+        assert res.status_code == 403, f"Expected 403 for {key}, got {res.status_code}"
+
+    # VICE_PRESIDENT can directly assign an HR monitor to PR team (vp_write_allowed=True + hr.assign)
+    vp_c = auth_client(users["vp"])
+    r1 = vp_c.post(
+        "/api/v1/hr-assignments/",
+        {
+            "hr_user": str(hr_b.id),
+            "monitored_team": str(teams["PR"].id),
+            "replace_active": True,
+            "replace_hr_previous": True,
+        },
+        format="json",
+    )
+    assert r1.status_code == 201, r1.data
+    assert HRAssignment.objects.filter(hr_user=hr_b, monitored_team=teams["PR"], is_active=True).exists()
+
+    # HEAD_HR can replace Dev's existing HR monitor and move hr_b from PR -> Dev in one atomic call
+    head_hr_c = auth_client(users["head_hr"])
+    r2 = head_hr_c.post(
+        "/api/v1/hr-assignments/",
+        {
+            "hr_user": str(hr_b.id),
+            "monitored_team": str(teams["Dev"].id),
+            "replace_active": True,
+            "replace_hr_previous": True,
+        },
+        format="json",
+    )
+    assert r2.status_code == 201, r2.data
+    assert HRAssignment.objects.filter(hr_user=hr_b, monitored_team=teams["Dev"], is_active=True).exists()
+    assert not HRAssignment.objects.filter(hr_user=hr_b, monitored_team=teams["PR"], is_active=True).exists()
+    assert not HRAssignment.objects.filter(hr_user=users["hr_mon_dev"], monitored_team=teams["Dev"], is_active=True).exists()
+
+    # PRESIDENT can PATCH an assignment back to hr_mon_dev on Dev
+    pres_c = auth_client(users["president"])
+    asgn_id = r2.data["id"]
+    r3 = pres_c.patch(
+        f"/api/v1/hr-assignments/{asgn_id}/",
+        {"hr_user": str(users["hr_mon_dev"].id), "replace_active": True, "replace_hr_previous": True},
+        format="json",
+    )
+    assert r3.status_code == 200, r3.data
+    assert str(r3.data["hr_user"]) == str(users["hr_mon_dev"].id)
+
+    # Superuser can DELETE an assignment cleanly
+    su_c = auth_client(su)
+    r4 = su_c.delete(f"/api/v1/hr-assignments/{asgn_id}/")
+    assert r4.status_code == 204
+    assert not HRAssignment.objects.filter(pk=asgn_id, is_active=True).exists()
+
+
+@pytest.mark.django_db
+def test_vp_user_management_requires_president_approval(auth_client, teams, users):
+    from apps.accounts.models import User
+
+    vp = auth_client(users["vp"])
+    pres = auth_client(users["president"])
+
+    # Direct write on /users/ still blocked for VP
+    assert vp.patch(
+        f"/api/v1/users/{users['member_dev'].id}/",
+        {"full_name": "Direct Bypass"},
+        format="json",
+    ).status_code == 403
+
+    # Cannot target PRESIDENT or escalate to PRESIDENT/VICE_PRESIDENT
+    assert vp.post(
+        "/api/v1/change-requests/",
+        {
+            "action": "UPDATE",
+            "target_model": "accounts.User",
+            "target_object_id": str(users["president"].id),
+            "payload": {"full_name": "Nope"},
+        },
+        format="json",
+    ).status_code == 400
+
+    # 1. VP requests creating a new member -> pending until President approves
+    cr_create = vp.post(
+        "/api/v1/change-requests/",
+        {
+            "action": "CREATE",
+            "target_model": "accounts.User",
+            "payload": {
+                "username": "vp_new_member",
+                "email": "vp_new_member@union.local",
+                "password": "TempPass#2026!",
+                "full_name": "عضو مقترح من النائب",
+                "phone": "01012345678",
+                "role": User.Role.MEMBER,
+                "team": str(teams["Dev"].id),
+            },
+            "reason": "تعيين عضو جديد",
+        },
+        format="json",
+    )
+    assert cr_create.status_code == 201, cr_create.data
+    assert not User.objects.filter(username="vp_new_member").exists()
+    assert pres.post(f"/api/v1/change-requests/{cr_create.data['id']}/approve/", {}, format="json").status_code == 200
+    created_u = User.objects.get(username="vp_new_member")
+    assert created_u.must_change_password is True
+    assert created_u.team_id == teams["Dev"].id
+
+    # 2. VP requests updating the user + freezing + unfreezing + team transfer + deactivating -> all gated
+    cr_edit = vp.post(
+        "/api/v1/change-requests/",
+        {
+            "action": "UPDATE",
+            "target_model": "accounts.User",
+            "target_object_id": str(created_u.id),
+            "payload": {"full_name": "اسم محدث من النائب", "team": str(teams["PR"].id), "role": User.Role.VICE},
+            "reason": "",
+        },
+        format="json",
+    )
+    assert cr_edit.status_code == 201, cr_edit.data
+    created_u.refresh_from_db()
+    assert created_u.full_name == "عضو مقترح من النائب"
+    assert pres.post(f"/api/v1/change-requests/{cr_edit.data['id']}/approve/", {}, format="json").status_code == 200
+    created_u.refresh_from_db()
+    assert created_u.full_name == "اسم محدث من النائب"
+    assert created_u.team_id == teams["PR"].id
+    assert created_u.role == User.Role.VICE
+
+    cr_freeze = vp.post(
+        "/api/v1/change-requests/",
+        {
+            "action": "UPDATE",
+            "target_model": "accounts.User",
+            "target_object_id": str(created_u.id),
+            "payload": {"operation": "freeze", "reason": "عدم تفاعل"},
+            "reason": "عدم تفاعل",
+        },
+        format="json",
+    )
+    assert cr_freeze.status_code == 201
+    created_u.refresh_from_db()
+    assert created_u.is_frozen is False
+    assert pres.post(f"/api/v1/change-requests/{cr_freeze.data['id']}/approve/", {}, format="json").status_code == 200
+    created_u.refresh_from_db()
+    assert created_u.is_frozen is True
+
+    cr_del = vp.post(
+        "/api/v1/change-requests/",
+        {
+            "action": "DELETE",
+            "target_model": "accounts.User",
+            "target_object_id": str(created_u.id),
+            "payload": {},
+            "reason": "إنهاء العضوية",
+        },
+        format="json",
+    )
+    assert cr_del.status_code == 201
+    created_u.refresh_from_db()
+    assert created_u.is_active is True
+    assert pres.post(f"/api/v1/change-requests/{cr_del.data['id']}/approve/", {}, format="json").status_code == 200
+    created_u.refresh_from_db()
+    assert created_u.is_active is False
+
+
+
+
 
 

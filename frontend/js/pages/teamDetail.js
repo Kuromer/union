@@ -1,5 +1,6 @@
 import { apiRequest, fetchAllPages } from "../api.js";
-import { authState, isPresidentLike } from "../auth.js";
+import { authState, can, isPresidentLike } from "../auth.js";
+import { openHRAssignmentModal } from "../hrAssignModal.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
 import { badge, closeModal, esc, fmtDate, fmtDateTime, loadingBox, openModal, showToast, statCard, statusBadge } from "../ui.js";
@@ -16,25 +17,38 @@ const TEAM_ROLES = [
 export async function renderTeamDetailPage(container, params) {
   const teamId = params.id;
   const me = authState.user;
+  const isVP = me?.role === "VICE_PRESIDENT";
   const canAssign =
     isPresidentLike(me) ||
+    isVP ||
     me?.role === "HEAD_HR" ||
     (me?.role === "CONSULTANT" && String(me?.team) === String(teamId));
+  const canManageHR =
+    isPresidentLike(me) ||
+    isVP ||
+    me?.role === "HEAD_HR" ||
+    can("hr.assign");
 
   let selectedPeriod = "";
   let details = null;
   let allUsers = [];
+  let hrMonitorUsers = [];
+  let hrAssignments = [];
 
   async function load() {
     container.innerHTML = loadingBox();
     try {
       const q = selectedPeriod ? `?scoring_period=${encodeURIComponent(selectedPeriod)}` : "";
-      const [det, uRes] = await Promise.all([
+      const [det, uRes, hrUsersRes, hrRes] = await Promise.all([
         apiRequest(`/teams/${teamId}/details${q}`),
         canAssign ? fetchAllPages("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+        canManageHR ? fetchAllPages("/users/?role=HR_MONITOR&is_active=true").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+        canManageHR ? fetchAllPages("/hr-assignments/?is_active=true").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
       ]);
       details = det;
       allUsers = uRes.results || [];
+      hrMonitorUsers = hrUsersRes.results || [];
+      hrAssignments = hrRes.results || [];
       if (!selectedPeriod && det.scoring?.period_id) {
         selectedPeriod = det.scoring.period_id;
       }
@@ -47,8 +61,10 @@ export async function renderTeamDetailPage(container, params) {
   function openAssignMemberModal() {
     const isHR = me?.role === "HEAD_HR";
     const isCons = me?.role === "CONSULTANT";
+    const needsCR = isHR || isVP;
     const candidates = allUsers.filter((u) => {
       if (!u.is_active || u.role === "PRESIDENT" || String(u.id) === String(me?.id)) return false;
+      if (isVP && u.role === "VICE_PRESIDENT") return false;
       if (isHR && ["VICE_PRESIDENT", "CONSULTANT"].includes(u.role)) return false;
       if (isCons && (String(u.team) !== String(me?.team) || ["VICE_PRESIDENT", "CONSULTANT", "HEAD_HR"].includes(u.role))) return false;
       return true;
@@ -60,13 +76,13 @@ export async function renderTeamDetailPage(container, params) {
     });
 
     openModal(
-      isHR ? `طلب ضم/نقل عضو إلى تيم ${details.team.code} (بموافقة الرئيس)` : `ضم عضو إلى تيم ${details.team.code}`,
+      needsCR ? `طلب ضم/نقل عضو إلى تيم ${details.team.code} (بموافقة الرئيس)` : `ضم عضو إلى تيم ${details.team.code}`,
       `
         <form id="td-assign-form" class="stack-md">
           <div id="td-assign-err"></div>
           <div class="alert alert-info">
             ${
-              isHR
+              needsCR
                 ? "سيتم إرسال طلب النقل وتغيير الدور إلى رئيس الاتحاد للموافقة قبل التنفيذ."
                 : "سيتم نقل العضو لهذا التيم وتجريده من كل صلاحيات ومهام الدور السابق ليأخذ الدور الجديد فقط."
             }
@@ -84,10 +100,10 @@ export async function renderTeamDetailPage(container, params) {
               ${allowedRoles.map(([val, lbl]) => `<option value="${val}">${lbl}</option>`).join("")}
             </select>
           </div>
-          ${isHR ? `<div class="field"><label class="label">سبب الطلب للرئيس (اختياري)</label><input class="input" name="reason" placeholder="أدخل سبب النقل أو تغيير الدور (يمكنك تركه فارغاً)..." /></div>` : ""}
+          ${needsCR ? `<div class="field"><label class="label">سبب الطلب للرئيس (اختياري)</label><input class="input" name="reason" placeholder="أدخل سبب النقل أو تغيير الدور (يمكنك تركه فارغاً)..." /></div>` : ""}
           <div class="row-end">
             <button type="button" class="btn btn-secondary" id="td-as-cancel">إلغاء</button>
-            <button type="submit" class="btn btn-primary">${isHR ? "إرسال الطلب للرئيس" : "تأكيد الضم"}</button>
+            <button type="submit" class="btn btn-primary">${needsCR ? "إرسال الطلب للرئيس" : "تأكيد الضم"}</button>
           </div>
         </form>
       `,
@@ -96,13 +112,30 @@ export async function renderTeamDetailPage(container, params) {
         slot.querySelector("#td-assign-form")?.addEventListener("submit", async (e) => {
           e.preventDefault();
           const fd = new FormData(e.target);
+          const reason = String(fd.get("reason") || "").trim();
           try {
+            if (isVP) {
+              await apiRequest("/change-requests/", {
+                method: "POST",
+                body: JSON.stringify({
+                  action: "UPDATE",
+                  target_model: "accounts.User",
+                  target_object_id: fd.get("user_id"),
+                  payload: { operation: "assign_team", team: teamId, role: fd.get("role") },
+                  reason,
+                }),
+              });
+              closeModal();
+              showToast("تم إرسال طلب الضم/النقل إلى رئيس الاتحاد للموافقة قبل التنفيذ.", "info");
+              await load();
+              return;
+            }
             const res = await apiRequest(`/teams/${teamId}/assign-member`, {
               method: "POST",
               body: JSON.stringify({
                 user_id: fd.get("user_id"),
                 role: fd.get("role"),
-                ...(isHR ? { reason: String(fd.get("reason") || "").trim() } : {}),
+                ...(isHR ? { reason } : {}),
               }),
             });
             closeModal();
@@ -129,7 +162,7 @@ export async function renderTeamDetailPage(container, params) {
       <div class="stack-lg">
         <div class="row-between" style="flex-wrap:wrap;gap:10px">
           <button type="button" class="btn btn-ghost btn-sm" id="tmd-back">${icon("arrowRight", 15)} العودة للأعضاء والتيمات</button>
-          ${canAssign ? `<button type="button" class="btn btn-primary btn-sm" id="tmd-assign-btn">${icon("plus", 15)} ${me?.role === "HEAD_HR" ? "طلب ضم/نقل عضو" : "إضافة عضو من المنصة"}</button>` : ""}
+          ${canAssign ? `<button type="button" class="btn btn-primary btn-sm" id="tmd-assign-btn">${icon("plus", 15)} ${me?.role === "HEAD_HR" || isVP ? "طلب ضم/نقل عضو" : "إضافة عضو من المنصة"}</button>` : ""}
         </div>
 
         <div class="card">
@@ -141,7 +174,10 @@ export async function renderTeamDetailPage(container, params) {
               </div>
               ${team.description ? `<p style="margin:8px 0 0;color:var(--text-secondary)">${esc(team.description)}</p>` : ""}
             </div>
-            ${details.hr_monitor ? `<div style="font-size:13px">مراقب الـ HR: <strong>${esc(details.hr_monitor.full_name)}</strong></div>` : ""}
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px">
+              <span>مراقب الـ HR: <strong>${details.hr_monitor ? esc(details.hr_monitor.full_name) : "غير معيّن"}</strong></span>
+              ${canManageHR ? `<button type="button" class="btn btn-secondary btn-sm" id="tmd-hr-btn">${icon("edit", 14)} ${details.hr_monitor ? "تغيير مراقب HR" : "تعيين مراقب HR"}</button>` : ""}
+            </div>
           </div>
         </div>
 
@@ -269,6 +305,21 @@ export async function renderTeamDetailPage(container, params) {
 
     container.querySelector("#tmd-back")?.addEventListener("click", () => navigate("/users"));
     container.querySelector("#tmd-assign-btn")?.addEventListener("click", openAssignMemberModal);
+    container.querySelector("#tmd-hr-btn")?.addEventListener("click", () => {
+      const currentAssignment = hrAssignments.find((a) => a.is_active && String(a.monitored_team) === String(teamId)) || (
+        details.hr_monitor
+          ? { id: details.hr_monitor.assignment_id, hr_user: details.hr_monitor.user_id, monitored_team: teamId }
+          : null
+      );
+      openHRAssignmentModal({
+        hrUsers: hrMonitorUsers,
+        teams: [team],
+        hrAssignments,
+        existing: currentAssignment,
+        fixedTeamId: teamId,
+        onSaved: load,
+      });
+    });
     container.querySelector("#tmd-period-sel")?.addEventListener("change", (e) => {
       selectedPeriod = e.target.value;
       load();

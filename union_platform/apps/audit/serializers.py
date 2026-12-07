@@ -539,8 +539,44 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
                 payload["enrolled_courses"] = normalize_enrolled_courses(payload["enrolled_courses"])
 
             if actor and actor.role == User.Role.VICE_PRESIDENT:
-                if not is_vp_courses_only:
-                    raise serializers.ValidationError({"payload": "طلبات نائب الرئيس على الحسابات مقتصرة على تعديل المواد الدراسية فقط."})
+                from apps.accounts.serializers import UserAdminUpdateSerializer, UserCreateSerializer
+                from apps.teams.models import Team
+
+                op = payload.get("operation")
+                if action == ChangeRequest.Action.CREATE:
+                    ser = UserCreateSerializer(data=payload, context={"request": request})
+                    ser.is_valid(raise_exception=True)
+                elif action == ChangeRequest.Action.UPDATE:
+                    if op in {"freeze", "unfreeze"}:
+                        pass
+                    elif op == "assign_team":
+                        if not payload.get("team") or not Team.objects.filter(pk=payload.get("team")).exists():
+                            raise serializers.ValidationError({"payload": "التيم المستهدف غير موجود."})
+                        if payload.get("role") not in {c[0] for c in User.Role.choices} or payload.get("role") in {
+                            User.Role.PRESIDENT,
+                            User.Role.VICE_PRESIDENT,
+                        }:
+                            raise serializers.ValidationError({"payload": "الدور المحدد غير صالح."})
+                    else:
+                        allowed_keys = {"full_name", "email", "phone", "role", "team", "is_active", "enrolled_courses"}
+                        unknown = set(payload.keys()) - allowed_keys
+                        if unknown:
+                            raise serializers.ValidationError({"payload": f"حقول غير مدعومة في طلب التعديل: {', '.join(sorted(unknown))}"})
+                        if not is_vp_courses_only:
+                            check_copy = User(
+                                pk=target_obj.pk,
+                                username=target_obj.username,
+                                email=target_obj.email,
+                                full_name=target_obj.full_name,
+                                phone=target_obj.phone,
+                                role=target_obj.role,
+                                team=target_obj.team,
+                                is_active=target_obj.is_active,
+                            )
+                            ser = UserAdminUpdateSerializer(check_copy, data=payload, partial=True, context={"request": request})
+                            ser.is_valid(raise_exception=True)
+                elif action != ChangeRequest.Action.DELETE:
+                    raise serializers.ValidationError({"action": "إجراء غير صالح."})
             elif actor and actor.role == User.Role.HEAD_HR:
                 if requested_role == User.Role.CONSULTANT or getattr(target_obj, "role", None) == User.Role.CONSULTANT:
                     raise serializers.ValidationError({"payload": "هيد الـ HR لا يمتلك صلاحية على الاستشاريين."})

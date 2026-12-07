@@ -1,6 +1,8 @@
 from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.utils import timezone
 from rest_framework import serializers
 from common.files import IMAGE_EXTENSIONS, save_protected_file
 from .models import HRAssignment, User
@@ -344,8 +346,11 @@ class UserAdminUpdateSerializer(serializers.ModelSerializer):
 
 class HRAssignmentSerializer(serializers.ModelSerializer):
     hr_user_name = serializers.CharField(source="hr_user.full_name", read_only=True)
+    hr_username = serializers.CharField(source="hr_user.username", read_only=True)
     monitored_team_code = serializers.CharField(source="monitored_team.code", read_only=True)
     monitored_team_name = serializers.CharField(source="monitored_team.name", read_only=True)
+    replace_active = serializers.BooleanField(write_only=True, required=False, default=False)
+    replace_hr_previous = serializers.BooleanField(write_only=True, required=False, default=False)
 
     class Meta:
         model = HRAssignment
@@ -353,12 +358,15 @@ class HRAssignmentSerializer(serializers.ModelSerializer):
             "id",
             "hr_user",
             "hr_user_name",
+            "hr_username",
             "monitored_team",
             "monitored_team_code",
             "monitored_team_name",
             "start_date",
             "end_date",
             "is_active",
+            "replace_active",
+            "replace_hr_previous",
             "created_at",
         ]
         read_only_fields = ["id", "created_at"]
@@ -369,15 +377,66 @@ class HRAssignmentSerializer(serializers.ModelSerializer):
         start_date = attrs.get("start_date", getattr(self.instance, "start_date", None))
         end_date = attrs.get("end_date", getattr(self.instance, "end_date", None))
         is_active = attrs.get("is_active", getattr(self.instance, "is_active", True))
+        replace_active = bool(attrs.get("replace_active", False))
 
         if hr_user and hr_user.role != User.Role.HR_MONITOR:
             raise serializers.ValidationError({"hr_user": "المستخدم المحدد يجب أن يكون دوره HR مراقب تيم."})
         if end_date and start_date and end_date < start_date:
             raise serializers.ValidationError({"end_date": "تاريخ الانتهاء يجب أن يكون بعد تاريخ البداية."})
-        if is_active and monitored_team:
+        if is_active and monitored_team and not replace_active:
             qs = HRAssignment.objects.filter(monitored_team=monitored_team, is_active=True)
             if self.instance:
                 qs = qs.exclude(pk=self.instance.pk)
             if qs.exists():
                 raise serializers.ValidationError({"monitored_team": "يوجد HR مراقب نشط لهذا التيم بالفعل."})
         return attrs
+
+    def _apply_assignment_swaps(
+        self,
+        *,
+        hr_user,
+        monitored_team,
+        start_date,
+        is_active: bool,
+        replace_active: bool,
+        replace_hr_previous: bool,
+        exclude_pk=None,
+    ):
+        end_dt = start_date or timezone.localdate()
+        if replace_active and is_active and monitored_team:
+            HRAssignment.objects.filter(monitored_team=monitored_team, is_active=True).exclude(
+                pk=exclude_pk
+            ).update(is_active=False, end_date=end_dt)
+        if replace_hr_previous and is_active and hr_user:
+            HRAssignment.objects.filter(hr_user=hr_user, is_active=True).exclude(
+                pk=exclude_pk
+            ).update(is_active=False, end_date=end_dt)
+
+    @transaction.atomic
+    def create(self, validated_data):
+        replace_active = bool(validated_data.pop("replace_active", False))
+        replace_hr_previous = bool(validated_data.pop("replace_hr_previous", False))
+        self._apply_assignment_swaps(
+            hr_user=validated_data.get("hr_user"),
+            monitored_team=validated_data.get("monitored_team"),
+            start_date=validated_data.get("start_date"),
+            is_active=validated_data.get("is_active", True),
+            replace_active=replace_active,
+            replace_hr_previous=replace_hr_previous,
+        )
+        return super().create(validated_data)
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        replace_active = bool(validated_data.pop("replace_active", False))
+        replace_hr_previous = bool(validated_data.pop("replace_hr_previous", False))
+        self._apply_assignment_swaps(
+            hr_user=validated_data.get("hr_user", instance.hr_user),
+            monitored_team=validated_data.get("monitored_team", instance.monitored_team),
+            start_date=validated_data.get("start_date", instance.start_date),
+            is_active=validated_data.get("is_active", instance.is_active),
+            replace_active=replace_active,
+            replace_hr_previous=replace_hr_previous,
+            exclude_pk=instance.pk,
+        )
+        return super().update(instance, validated_data)

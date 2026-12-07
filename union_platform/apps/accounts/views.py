@@ -603,14 +603,15 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
 
 class HRAssignmentViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
-    queryset = HRAssignment.objects.select_related("hr_user", "monitored_team").all()
+    queryset = HRAssignment.objects.select_related("hr_user", "monitored_team").filter(hr_user__is_superuser=False)
     serializer_class = HRAssignmentSerializer
+    vp_write_allowed = True
     permission_map = {
         "list": "user.view",
         "retrieve": "user.view",
-        "create": "user.create",
-        "update": "user.edit",
-        "partial_update": "user.edit",
-        "destroy": "user.edit",
+        "create": "hr.assign",
+        "update": "hr.assign",
+        "partial_update": "hr.assign",
+        "destroy": "hr.assign",
     }
     filterset_fields = ["hr_user", "monitored_team", "is_active"]
