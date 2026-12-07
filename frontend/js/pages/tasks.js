@@ -10,6 +10,7 @@ import {
   fmtDateTime,
   loadingBox,
   openModal,
+  showToast,
   statusBadge,
 } from "../ui.js";
 
@@ -23,9 +24,10 @@ function toLocalInputValue(iso) {
 
 export async function renderTasksPage(container) {
   const user = authState.user;
-  const canCreate = can("task.create");
+  const isVP = user?.role === "VICE_PRESIDENT";
+  const canCreate = can("task.create") || isVP;
   const canEdit = can("task.edit");
-  const canViewAll = can("task.view_all");
+  const canArchive = can("task.archive");
   const canViewUsers = can("user.view");
 
   let teams = [];
@@ -70,22 +72,23 @@ export async function renderTasksPage(container) {
     const existingAssigneeIds = new Set((task?.assignments || []).map((a) => String(a.assignee)));
 
     openModal(
-      isEdit ? "تعديل المهمة" : "إنشاء مهمة جديدة",
+      isVP ? (isEdit ? "اقتراح تعديل مهمة (يُرسل للرئيس)" : "اقتراح مهمة جديدة (يُرسل للرئيس)") : isEdit ? "تعديل المهمة" : "إنشاء مهمة جديدة",
       `
         <form id="task-modal-form" class="stack-md">
           <div id="task-modal-err"></div>
+          ${isVP ? `<div class="alert alert-info">سيُرسل هذا الطلب إلى رئيس الاتحاد لاعتماده قبل التنفيذ.</div>` : ""}
           <div class="field">
             <label class="label">عنوان المهمة</label>
-            <input class="input" name="title" required value="${esc(task?.title || "")}" placeholder="مثال: تجهيز التقرير الأسبوعي" />
+            <input class="input" name="title" required value="${esc(task?.title || "")}" placeholder="مثال: تجهيز خطة الشهر" />
           </div>
           <div class="field">
             <label class="label">الوصف والتعليمات</label>
-            <textarea class="textarea" name="description" rows="3" placeholder="تفاصيل المهمة وما هو المطلوب تسليمه...">${esc(task?.description || "")}</textarea>
+            <textarea class="textarea" name="description" rows="3" placeholder="تفاصيل المهمة المطلوبة...">${esc(task?.description || "")}</textarea>
           </div>
           <div class="grid-2">
             <div class="field">
               <label class="label">التيم</label>
-              <select class="select" name="team" id="task-form-team" ${user?.role !== "PRESIDENT" ? "disabled" : ""}>
+              <select class="select" name="team" id="task-form-team" ${!["PRESIDENT", "VICE_PRESIDENT"].includes(user?.role) ? "disabled" : ""}>
                 ${teams
                   .map(
                     (t) =>
@@ -113,15 +116,20 @@ export async function renderTasksPage(container) {
           </div>
           <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;padding:10px 12px;border-radius:10px;background:var(--bg-subtle)">
             <input type="checkbox" name="assign_whole_team" id="task-whole-team" ${!isEdit ? "checked" : ""} />
-            <span>تعيين المهمة تلقائياً لجميع أعضاء التيم (الأعضاء فقط دون الهيد والفايس والاستشاري والـ HR)</span>
+            <span>تعيين المهمة تلقائياً لأعضاء التيم فقط (دون الهيد والفايس والاستشاري والـ HR)</span>
           </label>
           <div class="field" id="task-assignees-wrap">
             <label class="label">أو اختيار أعضاء محددين</label>
             <div id="task-assignees-list" class="grid-2" style="max-height:170px;overflow-y:auto;padding:8px;border:1px solid var(--border);border-radius:10px"></div>
           </div>
+          ${
+            isVP
+              ? `<div class="field"><label class="label">سبب الطلب للرئيس (اختياري)</label><input class="input" name="reason" placeholder="أدخل سبب الطلب (يمكنك تركه فارغاً)..." /></div>`
+              : ""
+          }
           <div class="row-end">
             <button type="button" class="btn btn-secondary" id="task-modal-cancel">إلغاء</button>
-            <button type="submit" class="btn btn-primary">${isEdit ? "حفظ التعديلات" : "إنشاء المهمة"}</button>
+            <button type="submit" class="btn btn-primary">${isVP ? "إرسال للرئيس" : isEdit ? "حفظ التعديلات" : "إنشاء المهمة"}</button>
           </div>
         </form>
       `,
@@ -138,7 +146,7 @@ export async function renderTasksPage(container) {
           );
           wrapEl.style.display = wholeCb.checked ? "none" : "flex";
           if (!canViewUsers) {
-            listEl.innerHTML = `<div style="font-size:12.5px;color:var(--text-muted)">استخدم خيار تعيين التيم بالكامل لتعيين الأعضاء.</div>`;
+            listEl.innerHTML = `<div style="font-size:12.5px;color:var(--text-muted)">استخدم خيار تعيين التيم بالكامل.</div>`;
             return;
           }
           if (!teamMembers.length) {
@@ -167,7 +175,7 @@ export async function renderTasksPage(container) {
           const errEl = slot.querySelector("#task-modal-err");
           errEl.innerHTML = "";
           const fd = new FormData(e.target);
-          const teamId = user?.role === "PRESIDENT" ? fd.get("team") : defaultTeamId;
+          const teamId = ["PRESIDENT", "VICE_PRESIDENT"].includes(user?.role) ? fd.get("team") : defaultTeamId;
           const payload = {
             title: String(fd.get("title") || "").trim(),
             description: String(fd.get("description") || "").trim(),
@@ -180,12 +188,28 @@ export async function renderTasksPage(container) {
             payload.assignees = Array.from(slot.querySelectorAll('input[name="assignees"]:checked')).map((c) => c.value);
           }
           try {
+            if (isVP) {
+              await apiRequest("/change-requests/", {
+                method: "POST",
+                body: JSON.stringify({
+                  action: isEdit ? "UPDATE" : "CREATE",
+                  target_model: "tasks.Task",
+                  ...(isEdit ? { target_object_id: task.id } : {}),
+                  payload,
+                  reason: String(fd.get("reason") || "").trim(),
+                }),
+              });
+              closeModal();
+              showToast("تم إرسال طلب المهمة إلى رئيس الاتحاد للموافقة.", "success");
+              return;
+            }
             if (isEdit) {
               await apiRequest(`/tasks/${task.id}/`, { method: "PATCH", body: JSON.stringify(payload) });
             } else {
               await apiRequest("/tasks/", { method: "POST", body: JSON.stringify(payload) });
             }
             closeModal();
+            showToast(isEdit ? "تم تحديث المهمة بنجاح." : "تم إنشاء المهمة بنجاح.", "success");
             await loadTasks();
           } catch (err) {
             errEl.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
@@ -200,13 +224,13 @@ export async function renderTasksPage(container) {
       <div class="stack-lg">
         <div class="page-header">
           <div class="page-title-wrap">
-            <div class="page-icon" style="background:rgba(37,99,235,0.12);color:var(--brand-blue)">${icon("tasks", 20)}</div>
+            <div class="page-icon">${icon("tasks", 20)}</div>
             <div>
               <h1 class="page-title">المهام والتسليمات</h1>
-              <div class="page-subtitle">متابعة مهام التيمات، تسليمات الأعضاء، والتقييم</div>
+              <div class="page-subtitle">متابعة مهام التيمات، تسليمات الأعضاء، الأعمال الميدانية، والتقييم</div>
             </div>
           </div>
-          ${canCreate ? `<button type="button" class="btn btn-primary" id="btn-add-task">${icon("plus", 16)} مهمة جديدة</button>` : ""}
+          ${canCreate ? `<button type="button" class="btn btn-primary" id="btn-add-task">${icon("plus", 16)} ${isVP ? "اقتراح مهمة للرئيس" : "مهمة جديدة"}</button>` : ""}
         </div>
 
         <div class="card">
@@ -214,7 +238,7 @@ export async function renderTasksPage(container) {
             <div class="row" style="flex-wrap:wrap;gap:10px;flex:1">
               <input class="input" id="tasks-search" placeholder="ابحث بعنوان المهمة..." value="${esc(search)}" style="max-width:240px" />
               ${
-                canViewAll || teams.length > 1
+                teams.length > 1 && ["PRESIDENT", "VICE_PRESIDENT", "HEAD_HR", "HR_MONITOR"].includes(user?.role)
                   ? `<select class="select" id="tasks-filter-team" style="max-width:200px">
                       <option value="">كل التيمات</option>
                       ${teams
@@ -235,16 +259,20 @@ export async function renderTasksPage(container) {
                 <option value="ACCEPTED" ${filterStatus === "ACCEPTED" ? "selected" : ""}>مقبولة</option>
               </select>
             </div>
-            <label style="display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer">
-              <input type="checkbox" id="tasks-show-archived" ${showArchived ? "checked" : ""} />
-              <span>عرض المؤرشفة</span>
-            </label>
+            ${
+              user?.role !== "MEMBER"
+                ? `<label style="display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer">
+                    <input type="checkbox" id="tasks-show-archived" ${showArchived ? "checked" : ""} />
+                    <span>عرض المؤرشفة</span>
+                  </label>`
+                : ""
+            }
           </div>
         </div>
 
         ${
           !tasks.length
-            ? emptyState("لا توجد مهام مطابقة", "جرّب تغيير الفلاتر أو إنشاء مهمة جديدة", icon("tasks", 22))
+            ? emptyState("لا توجد مهام مطابقة", "جرّب تغيير الفلاتر أو انتظار تكليفات التيم", icon("tasks", 22))
             : `<div class="stack-md">
                 ${tasks
                   .map((t) => {
@@ -268,13 +296,13 @@ export async function renderTasksPage(container) {
                               <span>التيم: <strong>${esc(t.team_code || t.team_name)}</strong></span>
                               <span>الموعد النهائي: <strong>${esc(fmtDateTime(t.deadline))}</strong></span>
                               ${t.event_title ? `<span>الفعالية: <strong>${esc(t.event_title)}</strong></span>` : ""}
-                              <span>المعيّنون: <strong>${totalAssign}</strong> (مقبول ${doneAssign} · قيد المراجعة ${subAssign})</span>
+                              ${user?.role !== "MEMBER" ? `<span>المعيّنون: <strong>${totalAssign}</strong> (مقبول ${doneAssign} · قيد المراجعة ${subAssign})</span>` : ""}
                             </div>
                           </div>
                           <div class="row" style="gap:6px;flex-shrink:0">
-                            <a href="/tasks/${esc(t.id)}" data-link="/tasks/${esc(t.id)}" class="btn btn-secondary btn-sm">التفاصيل والتسليمات</a>
-                            ${canEdit && !t.is_archived ? `<button type="button" class="btn btn-ghost btn-sm btn-edit-task" data-id="${esc(t.id)}">${icon("edit", 15)}</button>` : ""}
-                            ${canEdit && !t.is_archived ? `<button type="button" class="btn btn-ghost btn-sm btn-archive-task" data-id="${esc(t.id)}" title="أرشفة">${icon("trash", 15, "var(--brand-orange)")}</button>` : ""}
+                            <a href="/tasks/${esc(t.id)}" data-link="/tasks/${esc(t.id)}" class="btn btn-secondary btn-sm">التفاصيل والتسليم</a>
+                            ${(canEdit || isVP) && !t.is_archived ? `<button type="button" class="btn btn-ghost btn-sm btn-edit-task" data-id="${esc(t.id)}">${icon("edit", 15)}</button>` : ""}
+                            ${canArchive && !t.is_archived ? `<button type="button" class="btn btn-ghost btn-sm btn-archive-task" data-id="${esc(t.id)}" title="أرشفة">${icon("trash", 15, "var(--tone-rose)")}</button>` : ""}
                           </div>
                         </div>
                       </div>
@@ -294,7 +322,6 @@ export async function renderTasksPage(container) {
     });
 
     container.querySelector("#btn-add-task")?.addEventListener("click", () => openTaskFormModal(null));
-
     container.querySelector("#tasks-filter-team")?.addEventListener("change", (e) => {
       filterTeam = e.target.value;
       loadTasks();
@@ -327,9 +354,10 @@ export async function renderTasksPage(container) {
         if (!window.confirm("أرشفة هذه المهمة؟")) return;
         try {
           await apiRequest(`/tasks/${btn.dataset.id}/archive/`, { method: "POST" });
+          showToast("تمت أرشفة المهمة.", "success");
           await loadTasks();
         } catch (err) {
-          window.alert(err.message);
+          showToast(err.message, "error");
         }
       });
     });

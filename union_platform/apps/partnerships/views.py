@@ -35,12 +35,12 @@ class PartnerViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        if self.request.user.role != User.Role.PRESIDENT:
+        if self.request.user.role not in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
             return qs.filter(is_archived=False)
         return qs
 
     def get_serializer_class(self):
-        if getattr(self.request.user, "role", None) == User.Role.PRESIDENT:
+        if getattr(self.request.user, "role", None) in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
             return PartnerPresidentSerializer
         return PartnerPublicSerializer
 
@@ -76,7 +76,7 @@ class PartnerContractFilesView(APIView):
     }
 
     def get(self, request, partner_id):
-        if request.user.role != User.Role.PRESIDENT:
+        if request.user.role not in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
             raise Http404()
         partner = get_object_or_404(Partner, pk=partner_id)
         files = partner.contract_files.select_related("uploaded_by").all()
@@ -125,7 +125,7 @@ class PartnerContractFileDownloadView(APIView):
     required_permission = "partner.view"
 
     def get(self, request, partner_id, file_id):
-        if request.user.role != User.Role.PRESIDENT:
+        if request.user.role not in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
             raise Http404()
         contract_file = get_object_or_404(PartnerContractFile, pk=file_id, partner_id=partner_id)
         log_read(

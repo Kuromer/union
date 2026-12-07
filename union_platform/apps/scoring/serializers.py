@@ -4,7 +4,8 @@ from django.db import transaction
 from rest_framework import serializers
 from apps.accounts.models import HRAssignment, User
 from common.exceptions import ConflictError
-from .models import Criterion, HRScore, HRScoreItem, HeadScore, HeadScoreItem, ScoringPeriod
+from common.files import SUBMISSION_EXTENSIONS, save_protected_file
+from .models import Criterion, HRMonthlyReport, HRScore, HRScoreItem, HeadScore, HeadScoreItem, ScoringPeriod
 
 
 class ScoringPeriodSerializer(serializers.ModelSerializer):
@@ -150,6 +151,51 @@ class HRScoreSerializer(serializers.ModelSerializer):
         return instance
 
 
+class HRMonthlyReportSerializer(serializers.ModelSerializer):
+    file = serializers.FileField(write_only=True, required=True)
+    period_name = serializers.CharField(source="period.name", read_only=True)
+    uploaded_by_name = serializers.CharField(source="uploaded_by.full_name", read_only=True)
+    period = serializers.PrimaryKeyRelatedField(queryset=ScoringPeriod.objects.all(), required=False)
+
+    class Meta:
+        model = HRMonthlyReport
+        fields = [
+            "id",
+            "period",
+            "period_name",
+            "title",
+            "notes",
+            "file",
+            "original_name",
+            "uploaded_by",
+            "uploaded_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "original_name", "uploaded_by", "created_at"]
+
+    def create(self, validated_data):
+        from .services import ensure_current_scoring_period
+
+        uploaded = validated_data.pop("file")
+        if not validated_data.get("period"):
+            validated_data["period"] = ensure_current_scoring_period()
+        rel_path, orig_name = save_protected_file(
+            uploaded,
+            subdir="hr_reports",
+            allowed_extensions=SUBMISSION_EXTENSIONS,
+            max_bytes=settings.MAX_SUBMISSION_UPLOAD_BYTES,
+            strip_exif=True,
+        )
+        actor = self.context["request"].user
+        return HRMonthlyReport.objects.create(
+            **validated_data,
+            file_path=rel_path,
+            original_name=orig_name,
+            uploaded_by=actor,
+            created_by=actor,
+        )
+
+
 class HeadScoreItemInputSerializer(serializers.Serializer):
     criterion = serializers.PrimaryKeyRelatedField(queryset=Criterion.objects.filter(kind=Criterion.Kind.HEAD, is_active=True))
     points = serializers.DecimalField(max_digits=6, decimal_places=2, min_value=Decimal("0"))
@@ -203,7 +249,10 @@ class HeadScoreSerializer(serializers.ModelSerializer):
         if period and period.status == ScoringPeriod.Status.CLOSED and actor.role != User.Role.PRESIDENT:
             raise ConflictError("الفترة مغلقة ولا يمكن تعديل السكور.")
 
-        if self.instance and self.instance.status == HeadScore.Status.SUBMITTED and actor.role != User.Role.PRESIDENT:
+        if self.instance and self.instance.status == HeadScore.Status.SUBMITTED and actor.role not in {
+            User.Role.PRESIDENT,
+            User.Role.HEAD_HR,
+        }:
             raise ConflictError("تم إرسال سكور الهيد ولا يمكن تعديله بعد الإرسال.")
 
         if member and member.pk == actor.pk:
@@ -212,7 +261,7 @@ class HeadScoreSerializer(serializers.ModelSerializer):
         if member and member.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.CONSULTANT}:
             raise serializers.ValidationError({"member": "لا يتم تقييم الرئيس أو النائب أو الاستشاريين."})
 
-        if member and actor.role != User.Role.PRESIDENT and actor.team_id != member.team_id:
+        if member and actor.role not in {User.Role.PRESIDENT, User.Role.HEAD_HR} and actor.team_id != member.team_id:
             raise serializers.ValidationError({"member": "يمكنك تقييم أعضاء تيمك فقط."})
 
         if not self.instance and period and member:
@@ -272,3 +321,48 @@ class HeadScoreSerializer(serializers.ModelSerializer):
             instance.total = total
         instance.save()
         return instance
+
+
+class HRMonthlyReportSerializer(serializers.ModelSerializer):
+    file = serializers.FileField(write_only=True, required=True)
+    period_name = serializers.CharField(source="period.name", read_only=True)
+    uploaded_by_name = serializers.CharField(source="uploaded_by.full_name", read_only=True)
+    period = serializers.PrimaryKeyRelatedField(queryset=ScoringPeriod.objects.all(), required=False)
+
+    class Meta:
+        model = HRMonthlyReport
+        fields = [
+            "id",
+            "period",
+            "period_name",
+            "title",
+            "notes",
+            "file",
+            "original_name",
+            "uploaded_by",
+            "uploaded_by_name",
+            "created_at",
+        ]
+        read_only_fields = ["id", "original_name", "uploaded_by", "created_at"]
+
+    def create(self, validated_data):
+        from .services import ensure_current_scoring_period
+
+        uploaded = validated_data.pop("file")
+        if not validated_data.get("period"):
+            validated_data["period"] = ensure_current_scoring_period()
+        rel_path, orig_name = save_protected_file(
+            uploaded,
+            subdir="hr_reports",
+            allowed_extensions=SUBMISSION_EXTENSIONS,
+            max_bytes=settings.MAX_SUBMISSION_UPLOAD_BYTES,
+            strip_exif=True,
+        )
+        actor = self.context["request"].user
+        return HRMonthlyReport.objects.create(
+            **validated_data,
+            file_path=rel_path,
+            original_name=orig_name,
+            uploaded_by=actor,
+            created_by=actor,
+        )

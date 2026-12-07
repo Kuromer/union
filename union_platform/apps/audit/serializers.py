@@ -29,9 +29,11 @@ MODEL_LABELS = {
     "meetings.Meeting": "الاجتماعات",
     "meetings.Minutes": "محاضر الاجتماعات",
     "attendance.AttendanceRecord": "الحضور والغياب",
+    "announcements.Announcement": "الإعلانات",
     "scoring.ScoringPeriod": "فترات التقييم",
     "scoring.HRScore": "سكور الـ HR",
     "scoring.HeadScore": "سكور الهيد",
+    "scoring.HRMonthlyReport": "التقارير الشهرية للـ HR",
     "scoring.Total": "المجموع النهائي للسكور",
     "scoring.Leaderboard": "لوحة ترتيب السكور",
     "scoring.MemberHistory": "تاريخ أداء عضو",
@@ -40,6 +42,7 @@ MODEL_LABELS = {
 
 FIELD_LABELS = {
     "title": "العنوان",
+    "body": "المحتوى",
     "description": "الوصف",
     "priority": "الأولوية",
     "deadline": "الموعد النهائي",
@@ -56,6 +59,7 @@ FIELD_LABELS = {
     "category": "التصنيف",
     "date": "التاريخ",
     "name": "الاسم",
+    "code": "الكود",
     "website": "الموقع الإلكتروني",
     "start_date": "تاريخ البداية",
     "end_date": "تاريخ النهاية",
@@ -68,8 +72,18 @@ FIELD_LABELS = {
     "is_frozen": "مجمد",
     "role": "الدور",
     "full_name": "الاسم الكامل",
+    "username": "اسم المستخدم",
+    "password": "كلمة المرور",
+    "operation": "نوع العملية",
     "month": "الشهر",
     "planned_budget": "الميزانية المخططة",
+}
+
+OPERATION_LABELS = {
+    "freeze": "تجميد الحساب",
+    "unfreeze": "فك تجميد الحساب",
+    "assign_team": "نقل وتغيير الدور داخل التيم",
+    "deactivate": "تعطيل الحساب",
 }
 
 
@@ -163,11 +177,39 @@ def _get_target_model_and_serializer(target_model: str):
         from apps.finance.models import Transaction
         from apps.finance.serializers import TransactionSerializer
         return Transaction, TransactionSerializer
+    if target_model == "finance.MonthlyBudget":
+        from apps.finance.models import MonthlyBudget
+        from apps.finance.serializers import MonthlyBudgetSerializer
+        return MonthlyBudget, MonthlyBudgetSerializer
     if target_model == "partnerships.Partner":
         from apps.partnerships.models import Partner
         from apps.partnerships.serializers import PartnerPresidentSerializer
         return Partner, PartnerPresidentSerializer
+    if target_model == "teams.Team":
+        from apps.teams.models import Team
+        from apps.teams.serializers import TeamSerializer
+        return Team, TeamSerializer
+    if target_model == "meetings.Meeting":
+        from apps.meetings.models import Meeting
+        from apps.meetings.serializers import MeetingSerializer
+        return Meeting, MeetingSerializer
+    if target_model == "announcements.Announcement":
+        from apps.announcements.models import Announcement
+        from apps.announcements.serializers import AnnouncementSerializer
+        return Announcement, AnnouncementSerializer
+    if target_model == "accounts.User":
+        from apps.accounts.models import User
+        from apps.accounts.serializers import UserAdminUpdateSerializer
+        return User, UserAdminUpdateSerializer
     raise serializers.ValidationError({"target_model": "الموديل المستهدف غير مسموح."})
+
+
+def _safe_display_val(field: str, val):
+    if field == "password":
+        return "••••••••"
+    if field == "operation":
+        return OPERATION_LABELS.get(str(val), str(val))
+    return str(val)
 
 
 class ChangeRequestSerializer(serializers.ModelSerializer):
@@ -178,6 +220,8 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
     action_label = serializers.CharField(source="get_action_display", read_only=True)
     diff = serializers.SerializerMethodField()
     diff_rows = serializers.SerializerMethodField()
+    payload = serializers.JSONField(default=dict)
+    reason = serializers.CharField(required=False, allow_blank=True, default="")
 
     class Meta:
         model = ChangeRequest
@@ -215,21 +259,33 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
             "created_at",
         ]
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if isinstance(data.get("payload"), dict) and "password" in data["payload"]:
+            masked = dict(data["payload"])
+            masked["password"] = "••••••••"
+            data["payload"] = masked
+        return data
+
     def get_target_model_label(self, obj):
         return MODEL_LABELS.get(obj.target_model, obj.target_model)
 
     def get_diff(self, obj):
         from apps.audit.services import model_diff
 
+        payload = {
+            k: ("••••••••" if k == "password" else v)
+            for k, v in (obj.payload or {}).items()
+        }
         if obj.action == ChangeRequest.Action.CREATE or not obj.target_object_id:
-            return {"old": None, "new": obj.payload}
+            return {"old": None, "new": payload}
         model_cls, _ = _get_target_model_and_serializer(obj.target_model)
         target = model_cls.objects.filter(pk=obj.target_object_id).first()
         if not target:
-            return {"old": None, "new": obj.payload}
+            return {"old": None, "new": payload}
         snap = model_diff.snapshot(target)
         comparison = {}
-        for k, new_val in (obj.payload or {}).items():
+        for k, new_val in payload.items():
             comparison[k] = {"old": snap.get(k), "new": new_val}
         return comparison
 
@@ -239,14 +295,19 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
         payload = obj.payload or {}
         if obj.action == ChangeRequest.Action.CREATE or not obj.target_object_id:
             return [
-                {"field": k, "label": FIELD_LABELS.get(k, k), "old": "— (إنشاء جديد)", "new": str(v)}
+                {
+                    "field": k,
+                    "label": FIELD_LABELS.get(k, k),
+                    "old": "— (إنشاء جديد)",
+                    "new": _safe_display_val(k, v),
+                }
                 for k, v in payload.items()
             ]
         model_cls, _ = _get_target_model_and_serializer(obj.target_model)
         target = model_cls.objects.filter(pk=obj.target_object_id).first()
         snap = model_diff.snapshot(target) if target else {}
         if obj.action == ChangeRequest.Action.DELETE:
-            return [{"field": "status", "label": "الإجراء", "old": "نشط", "new": "حذف / أرشفة / إلغاء"}]
+            return [{"field": "status", "label": "الإجراء", "old": "نشط", "new": "حذف / تعطيل / أرشفة"}]
         rows = []
         for k, new_val in payload.items():
             rows.append(
@@ -254,15 +315,22 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
                     "field": k,
                     "label": FIELD_LABELS.get(k, k),
                     "old": str(snap.get(k, "—")) if snap.get(k) not in (None, "") else "—",
-                    "new": str(new_val) if new_val not in (None, "") else "—",
+                    "new": _safe_display_val(k, new_val) if new_val not in (None, "") else "—",
                 }
             )
         return rows
 
     def validate(self, attrs):
+        from apps.accounts.models import User
+
         action = attrs.get("action")
         target_model = attrs.get("target_model")
         target_id = attrs.get("target_object_id")
+        payload = attrs.get("payload") or {}
+        attrs["reason"] = (attrs.get("reason") or "").strip()
+        request = self.context.get("request")
+        actor = getattr(request, "user", None)
+
         allowed = {code for code, _ in ChangeRequest.ALLOWED_MODELS}
         if target_model not in allowed:
             raise serializers.ValidationError({"target_model": "غير مسموح بطلب تعديل على هذا الموديل."})
@@ -270,13 +338,43 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"target_object_id": "معرف العنصر مطلوب للتعديل أو الحذف."})
         if action == ChangeRequest.Action.CREATE and target_id:
             raise serializers.ValidationError({"target_object_id": "لا يجب إرسال معرف عنصر عند الإنشاء."})
+
+        target_obj = None
         if target_id:
             model_cls, _ = _get_target_model_and_serializer(target_model)
-            obj = model_cls.objects.filter(pk=target_id).first()
-            if not obj:
+            target_obj = model_cls.objects.filter(pk=target_id).first()
+            if not target_obj or (target_model == "accounts.User" and (target_obj.is_superuser or target_obj.username == "shiro")):
                 raise serializers.ValidationError({"target_object_id": "العنصر المستهدف غير موجود."})
-            if not attrs.get("base_updated_at") and hasattr(obj, "updated_at"):
-                attrs["base_updated_at"] = obj.updated_at
+            if not attrs.get("base_updated_at") and hasattr(target_obj, "updated_at"):
+                attrs["base_updated_at"] = target_obj.updated_at
+
+        # Strict security guards on accounts.User requests
+        if target_model == "accounts.User":
+            if payload.get("is_superuser") or payload.get("is_staff"):
+                raise serializers.ValidationError({"payload": "غير مسموح بتعديل صلاحيات الإدارة العليا."})
+            requested_role = payload.get("role")
+            if requested_role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
+                raise serializers.ValidationError({"payload": "لا يمكن تعيين أو ترقية هذا الدور عبر طلبات التعديل."})
+            if target_obj is not None and getattr(target_obj, "role", None) in {
+                User.Role.PRESIDENT,
+                User.Role.VICE_PRESIDENT,
+            }:
+                raise serializers.ValidationError({"target_object_id": "لا يمكن تعديل حساب رئيس الاتحاد أو نائبه عبر الطلبات."})
+
+            if actor and actor.role == User.Role.HEAD_HR:
+                if requested_role == User.Role.CONSULTANT or getattr(target_obj, "role", None) == User.Role.CONSULTANT:
+                    raise serializers.ValidationError({"payload": "هيد الـ HR لا يمتلك صلاحية على الاستشاريين."})
+            elif actor and actor.role == User.Role.HEAD:
+                op = payload.get("operation")
+                if not (action == ChangeRequest.Action.DELETE or (action == ChangeRequest.Action.UPDATE and op == "freeze")):
+                    raise serializers.ValidationError({"action": "طلب الهيد على الأعضاء مقتصر على التجميد أو الحذف/التعطيل."})
+                if target_obj is None or target_obj.team_id != actor.team_id or target_obj.pk == actor.pk:
+                    raise serializers.ValidationError({"target_object_id": "يمكنك طلب هذا الإجراء لأعضاء تيمك فقط."})
+                if target_obj.role in {User.Role.CONSULTANT, User.Role.HEAD_HR, User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
+                    raise serializers.ValidationError({"target_object_id": "غير مسموح باتخاذ هذا الإجراء ضد هذا الدور."})
+        elif actor and actor.role in {User.Role.HEAD_HR, User.Role.HEAD}:
+            raise serializers.ValidationError({"target_model": "طلبات التعديل لهذا الدور مقتصرة على إدارة الأعضاء."})
+
         return attrs
 
 

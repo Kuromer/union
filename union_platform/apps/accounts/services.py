@@ -58,7 +58,7 @@ def freeze_user(user, reason: str, by=None):
             user=recipient,
             notif_type="ACCOUNT_FROZEN",
             title=f"تم تجميد حساب {user.full_name}",
-            body=f"السبب: {reason}",
+            body=f"السبب: {reason}" if reason else "تم تجميد الحساب من قبل الإدارة.",
             related_model="accounts.User",
             related_id=user.pk,
         )

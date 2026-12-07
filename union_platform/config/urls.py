@@ -22,7 +22,7 @@ class HealthCheckView(APIView):
 
 
 class FrontendStaticView(View):
-    """Serve pure HTML/CSS/JS assets directly from frontend/ without any build step."""
+    """Serve pure CSS and ES-module JavaScript directly from frontend/ with zero build step."""
 
     subdir = ""
 
@@ -42,7 +42,7 @@ class FrontendStaticView(View):
 
 
 class FrontendEntryView(View):
-    """Serve frontend/index.html directly for all non-API SPA routes."""
+    """Serve frontend/index.html for public landing, teams showcase, and SPA routes."""
 
     def get(self, request):
         index_file = Path(settings.FRONTEND_DIR) / "index.html"
@@ -80,5 +80,6 @@ urlpatterns = [
     path("api/redoc/", SpectacularRedocView.as_view(url_name="schema", permission_classes=[]), name="redoc"),
     path("css/<path:file_path>", FrontendStaticView.as_view(subdir="css"), name="frontend-css"),
     path("js/<path:file_path>", FrontendStaticView.as_view(subdir="js"), name="frontend-js"),
-    re_path(r"^(?!api/|admin/|static/|css/|js/).*$", FrontendEntryView.as_view(), name="spa-entry"),
+    path("assets/<path:file_path>", FrontendStaticView.as_view(subdir="assets"), name="frontend-assets"),
+    re_path(r"^(?!api/|admin/|static/|css/|js/|assets/).*$", FrontendEntryView.as_view(), name="spa-entry"),
 ]

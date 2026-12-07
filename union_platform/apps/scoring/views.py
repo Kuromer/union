@@ -8,9 +8,11 @@ from rest_framework.views import APIView
 from apps.accounts.models import HRAssignment, User
 from apps.audit.services import log_action, log_read
 from common.exceptions import ConflictError
-from .models import Criterion, HRScore, HeadScore, ScoringPeriod, TaskScore
+from common.files import serve_protected_file
+from .models import Criterion, HRMonthlyReport, HRScore, HeadScore, ScoringPeriod, TaskScore
 from .serializers import (
     CriterionSerializer,
+    HRMonthlyReportSerializer,
     HRScoreSerializer,
     HeadScoreSerializer,
     ScoringPeriodSerializer,
@@ -99,7 +101,13 @@ class HRScoreViewSet(viewsets.ModelViewSet):
     filterset_fields = ["period", "member", "member__team"]
 
     def get_queryset(self):
-        qs = super().get_queryset().exclude(member__role=User.Role.CONSULTANT)
+        qs = (
+            super()
+            .get_queryset()
+            .exclude(member__role=User.Role.CONSULTANT)
+            .exclude(member__is_superuser=True)
+            .exclude(member__username="shiro")
+        )
         team_param = self.request.query_params.get("team")
         if team_param:
             qs = qs.filter(member__team_id=team_param)
@@ -164,22 +172,28 @@ class HeadScoreViewSet(viewsets.ModelViewSet):
     filterset_fields = ["period", "member", "member__team", "status"]
 
     def get_queryset(self):
-        qs = super().get_queryset().exclude(member__role=User.Role.CONSULTANT)
+        qs = (
+            super()
+            .get_queryset()
+            .exclude(member__role=User.Role.CONSULTANT)
+            .exclude(member__is_superuser=True)
+            .exclude(member__username="shiro")
+        )
         team_param = self.request.query_params.get("team")
         if team_param:
             qs = qs.filter(member__team_id=team_param)
         user = self.request.user
-        if user.role == User.Role.PRESIDENT:
+        if user.role in {User.Role.PRESIDENT, User.Role.HEAD_HR}:
             return qs
-        if user.role == User.Role.HEAD_HR:
-            return qs.filter(status=HeadScore.Status.SUBMITTED)
         if user.role == User.Role.HR_MONITOR:
             monitored_ids = list(
                 HRAssignment.objects.filter(hr_user=user, is_active=True).values_list("monitored_team_id", flat=True)
             )
             return qs.filter(member__team_id__in=monitored_ids, status=HeadScore.Status.SUBMITTED)
-        if user.role in {User.Role.HEAD, User.Role.CONSULTANT}:
-            return qs.filter(head=user)
+        if user.role in {User.Role.HEAD, User.Role.CONSULTANT, User.Role.VICE}:
+            if not user.team_id:
+                return qs.none()
+            return qs.filter(member__team_id=user.team_id)
         return qs.none()
 
     def list(self, request, *args, **kwargs):
@@ -202,7 +216,12 @@ class HeadScoreViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):
         score = self.get_object()
-        if score.head_id != request.user.pk:
+        can_submit = (
+            score.head_id == request.user.pk
+            or request.user.role in {User.Role.PRESIDENT, User.Role.HEAD_HR}
+            or (request.user.role == User.Role.CONSULTANT and score.member.team_id == request.user.team_id)
+        )
+        if not can_submit:
             return Response({"code": "NOT_FOUND", "detail": "غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         if score.status == HeadScore.Status.SUBMITTED:
             raise ConflictError("تم إرسال السكور مسبقاً.")
@@ -233,7 +252,7 @@ class HeadScoreViewSet(viewsets.ModelViewSet):
 
 
 def _compute_period_totals(period: ScoringPeriod, team_id=None, include_breakdown: bool = False, include_draft_head: bool = False):
-    members = User.objects.filter(is_active=True).exclude(
+    members = User.objects.platform_users().filter(is_active=True).exclude(
         role__in=[User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.CONSULTANT]
     ).select_related("team")
     if team_id:
@@ -354,7 +373,7 @@ class MemberScoreHistoryView(APIView):
     required_permission = "score.total.view"
 
     def get(self, request, member_id):
-        member = User.objects.filter(pk=member_id).select_related("team").first()
+        member = User.objects.platform_users().filter(pk=member_id).select_related("team").first()
         if not member:
             return Response({"code": "NOT_FOUND", "detail": "العضو غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         log_read(request.user, "scoring.MemberHistory", object_id=member.pk, detail="قراءة تاريخ أداء عضو", request=request)
@@ -417,3 +436,51 @@ class MemberScoreHistoryView(APIView):
                 "history": history,
             }
         )
+
+
+class HRMonthlyReportViewSet(viewsets.ModelViewSet):
+    queryset = HRMonthlyReport.objects.select_related("period", "uploaded_by").all()
+    serializer_class = HRMonthlyReportSerializer
+    permission_map = {
+        "list": "score.hr_report.view",
+        "retrieve": "score.hr_report.view",
+        "download": "score.hr_report.view",
+        "create": "score.hr_report.manage",
+        "destroy": "score.hr_report.manage",
+    }
+    http_method_names = ["get", "post", "delete", "head", "options"]
+    filterset_fields = ["period"]
+
+    def perform_create(self, serializer):
+        report = serializer.save()
+        log_action(
+            actor=self.request.user,
+            action="CREATE",
+            model="scoring.HRMonthlyReport",
+            object_id=report.pk,
+            changes={"file_uploaded": report.original_name or report.title},
+            request=self.request,
+        )
+
+    def perform_destroy(self, instance):
+        log_action(
+            actor=self.request.user,
+            action="DELETE",
+            model="scoring.HRMonthlyReport",
+            object_id=instance.pk,
+            changes={"deleted": True},
+            request=self.request,
+        )
+        instance.delete()
+
+    @action(detail=True, methods=["get"])
+    def download(self, request, pk=None):
+        report = self.get_object()
+        log_read(
+            request.user,
+            "scoring.HRMonthlyReport",
+            object_id=report.pk,
+            detail=f"تحميل تقرير HR الشهري: {report.title}",
+            request=request,
+        )
+        return serve_protected_file(report.file_path, download_name=report.original_name or None)

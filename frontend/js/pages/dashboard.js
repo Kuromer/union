@@ -2,9 +2,7 @@ import { apiRequest } from "../api.js";
 import { authState } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
-import { badge, esc, fmtDate, fmtDateTime, progressBar, statCard, statusBadge } from "../ui.js";
-
-const PALETTE = ["#5b46c4", "#0891b2", "#2563eb", "#7c5cd6", "#d97706", "#dc4a2d"];
+import { badge, esc, fmtDate, fmtDateTime, loadingBox, progressBar, statCard, statusBadge } from "../ui.js";
 
 function bindLinks(root) {
   root.querySelectorAll("[data-link]").forEach((el) => {
@@ -20,6 +18,8 @@ export async function renderDashboardPage(container) {
   const role = user?.role;
   let kind = "member";
   let payload = null;
+
+  container.innerHTML = loadingBox("جاري تحميل لوحة التحكم...");
 
   try {
     if (role === "PRESIDENT") {
@@ -38,367 +38,535 @@ export async function renderDashboardPage(container) {
       kind = "hr";
       payload = await apiRequest("/dashboards/hr");
     } else {
-      const [mine, ev, an] = await Promise.all([
-        apiRequest("/tasks/mine"),
-        apiRequest("/events/"),
-        apiRequest("/announcements/"),
+      const [tasksRes, evRes, mtRes, anRes] = await Promise.all([
+        apiRequest("/tasks/").catch(() => ({ results: [] })),
+        apiRequest("/events/").catch(() => ({ results: [] })),
+        apiRequest("/meetings/").catch(() => ({ results: [] })),
+        apiRequest("/announcements/").catch(() => ({ results: [] })),
       ]);
-      payload = { mine: mine || [], events: ev.results || [], anns: an.results || [] };
+      payload = {
+        tasks: tasksRes.results || [],
+        events: evRes.results || [],
+        meetings: mtRes.results || [],
+        anns: anRes.results || [],
+      };
     }
   } catch (err) {
     container.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
     return;
   }
 
+  // ===================== PRESIDENT / VICE PRESIDENT =====================
   if (kind === "president" || kind === "vp") {
     const isPres = kind === "president";
-    const statusDist = payload.tasks?.status_distribution || {};
-    const statusEntries = Object.entries(statusDist);
-    const maxTaskStat = Math.max(1, ...statusEntries.map(([, v]) => v));
+    const ut = payload.users_teams || {};
+    const tk = payload.tasks || {};
+    const tp = payload.team_performance || {};
+    const teamsPerf = Array.isArray(tp.teams) ? tp.teams : [];
+    const att = payload.attendance_summary || {};
+    const attTeams = Array.isArray(payload.attendance) ? payload.attendance : [];
+    const mt = payload.meetings_summary || {};
+    const ev = payload.events_summary || {};
+    const fin = payload.finance || {};
+    const prt = payload.partnerships_summary || {};
+    const ann = payload.announcements_summary || {};
+    const cr = isPres ? payload.change_requests || {} : payload.my_change_requests || {};
+    const crRate = cr.approval_rate ?? 0;
 
     container.innerHTML = `
-      <div class="page-stack">
-        <div class="card page-header" style="padding:16px 20px">
-          <div>
-            <h2 style="margin:0;font-size:19px">${isPres ? "لوحة التحكم الشاملة — رئيس الاتحاد" : "لوحة المتابعة الشاملة — نائب الرئيس"}</h2>
-            <span style="font-size:13px;color:var(--text-muted)">ملخص ونسب كافة قطاعات المنصة — اضغط على أي بطاقة أو صف للانتقال المباشر</span>
+      <div class="stack-lg">
+        <div class="page-header">
+          <div class="page-title-wrap">
+            <div class="page-icon">${icon("dashboard", 18)}</div>
+            <div>
+              <h1 class="page-title">${isPres ? "لوحة تحكم رئيس الاتحاد" : "لوحة تحكم نائب رئيس الاتحاد"}</h1>
+              <div class="page-subtitle">ملخص الأداء والمؤشرات الحية لجميع قطاعات الاتحاد</div>
+            </div>
           </div>
-          ${badge(isPres ? "تحكم كامل" : "قراءة ومراجعة + طلبات تعديل", isPres ? "violet" : "amber")}
+          ${!isPres ? badge("عرض شامل · المقترحات تُرفع للرئيس", "amber") : ""}
         </div>
 
-        <div class="section-heading"><span>مؤشرات الأداء والعمل اليومي</span></div>
-        <div class="grid-3">
+        <div class="grid-stats">
           ${statCard({
-            to: "/tasks",
-            label: "المهام وإنجازها",
-            value: `${payload.tasks?.completion_rate ?? 0}%`,
-            sub: `الإجمالي: ${payload.tasks?.total_tasks || 0} • متأخرة: ${payload.tasks?.overdue_count || 0} (${payload.tasks?.overdue_rate ?? 0}%)`,
-            rate: payload.tasks?.completion_rate ?? 0,
-            accent: "#5b46c4",
-            iconHtml: icon("tasks", 20),
-          })}
-          ${statCard({
+            label: "الأعضاء النشطون",
+            value: ut.active_users ?? 0,
+            sub: `${ut.active_teams ?? 0} تيمات نشطة · ${ut.frozen_users ?? 0} مجمد`,
+            rate: ut.healthy_accounts_rate ?? 0,
             to: "/users",
-            label: "الأعضاء والتيمات",
-            value: `${payload.users_teams?.active_users || 0} عضو`,
-            sub: `التيمات: ${payload.users_teams?.active_teams || 0} • سليمة: ${payload.users_teams?.healthy_accounts_rate ?? 0}%`,
-            rate: payload.users_teams?.healthy_accounts_rate ?? 0,
-            accent: "#7c5cd6",
-            iconHtml: icon("users", 20),
           })}
           ${statCard({
-            to: "/scoring",
-            label: "متوسط السكور العام",
-            value: `${payload.team_performance?.overall_average ?? 0} نقطة`,
-            sub: payload.team_performance?.best_team
-              ? `الأعلى: ${payload.team_performance.best_team.team_code} (${payload.team_performance.best_team.average_total_score})`
-              : payload.team_performance?.period_name || "لا توجد فترة",
-            rate: payload.team_performance?.overall_average ?? 0,
-            accent: "#0891b2",
-            iconHtml: icon("award", 20),
+            label: "إنجاز المهام",
+            value: `${tk.completion_rate ?? 0}%`,
+            sub: `منجز ${tk.accepted_assignments ?? 0} من ${tk.total_assignments ?? 0} · متأخرة ${tk.overdue_count ?? 0}`,
+            rate: tk.completion_rate ?? 0,
+            to: "/tasks",
           })}
           ${statCard({
-            to: "/meetings",
-            label: "الحضور الشهري العام",
-            value: `${payload.attendance_summary?.overall_rate ?? 0}%`,
-            sub: `حاضر: ${payload.attendance_summary?.present_count || 0} من ${payload.attendance_summary?.total_records || 0}`,
-            rate: payload.attendance_summary?.overall_rate ?? 0,
-            accent: "#2563eb",
-            iconHtml: icon("meetings", 20),
-          })}
-          ${statCard({
-            to: "/meetings",
             label: "الاجتماعات والمحاضر",
-            value: `${payload.meetings_summary?.minutes_completion_rate ?? 0}%`,
-            sub: `منعقدة: ${payload.meetings_summary?.held_count || 0} • مجدولة: ${payload.meetings_summary?.planned_count || 0}`,
-            rate: payload.meetings_summary?.minutes_completion_rate ?? 0,
-            accent: "#0891b2",
-            iconHtml: icon("calendar", 20),
+            value: mt.total_meetings ?? 0,
+            sub: `منعقد ${mt.held_count ?? 0} · محاضر معتمدة ${mt.minutes_completion_rate ?? 0}%`,
+            rate: mt.minutes_completion_rate ?? 0,
+            to: "/meetings",
           })}
           ${statCard({
+            label: "الحضور هذا الشهر",
+            value: `${att.overall_rate ?? 0}%`,
+            sub: `حاضر ${att.present_count ?? 0} من ${att.total_records ?? 0}`,
+            rate: att.overall_rate ?? 0,
+            to: "/meetings",
+          })}
+          ${statCard({
+            label: "الفعاليات",
+            value: ev.total_events ?? 0,
+            sub: `منتهية ${ev.done_count ?? 0} · قادمة ${ev.upcoming_count ?? 0}`,
+            rate: ev.checklist_completion_rate ?? 0,
             to: "/events",
-            label: "الفعاليات وتجهيزها",
-            value: `${payload.events_summary?.checklist_completion_rate ?? 0}%`,
-            sub: `إجمالي: ${payload.events_summary?.total_events || 0} • قادمة: ${payload.events_summary?.upcoming_count || 0}`,
-            rate: payload.events_summary?.checklist_completion_rate ?? 0,
-            accent: "#5b46c4",
-            iconHtml: icon("events", 20),
           })}
-        </div>
-
-        <div class="section-heading"><span>المالية والشراكات والتواصل والحوكمة</span></div>
-        <div class="grid-4">
           ${statCard({
-            to: "/finance",
             label: "الرصيد المالي الكلي",
-            value: `${Number(payload.finance?.total_balance || 0).toLocaleString()} ج.م`,
-            sub: `معاملات: ${payload.finance?.transactions_count || 0} • نسبة المصروف: ${payload.finance?.expense_ratio ?? 0}%`,
-            rate: Math.min(100, payload.finance?.expense_ratio ?? 0),
-            accent: "#2563eb",
-            iconHtml: icon("wallet", 20),
+            value: `${fin.total_balance ?? 0} ${fin.currency || "EGP"}`,
+            sub: `وارد ${fin.total_in ?? 0} · منصرف ${fin.total_out ?? 0}`,
+            to: "/finance",
           })}
           ${statCard({
+            label: "الشراكات",
+            value: prt.total_partners ?? 0,
+            sub: `سارية ${prt.active_count ?? 0} · نسبة السريان ${prt.active_rate ?? 0}%`,
+            rate: prt.active_rate ?? 0,
             to: "/partnerships",
-            label: "الشراكات السارية",
-            value: `${payload.partnerships_summary?.active_rate ?? 0}%`,
-            sub: `سارية: ${payload.partnerships_summary?.active_count || 0}/${payload.partnerships_summary?.total_partners || 0}`,
-            rate: payload.partnerships_summary?.active_rate ?? 0,
-            accent: "#7c5cd6",
-            iconHtml: icon("briefcase", 20),
           })}
           ${statCard({
+            label: isPres ? "طلبات التعديل المعلقة" : "طلباتي المرسلة",
+            value: isPres ? (cr.pending_count ?? 0) : (cr.total_count ?? 0),
+            sub: `معدل الاعتماد ${crRate}%`,
+            rate: crRate,
+            to: isPres ? "/change-requests" : "",
+          })}
+          ${statCard({
+            label: "الإعلانات النشطة",
+            value: ann.total_announcements ?? 0,
+            sub: `متوسط الاطلاع ${ann.avg_read_rate ?? 0}%`,
+            rate: ann.avg_read_rate ?? 0,
             to: "/announcements",
-            label: "الإعلانات ونسبة القراءة",
-            value: `${payload.announcements_summary?.avg_read_rate ?? 0}%`,
-            sub: `النشطة: ${payload.announcements_summary?.total_announcements || 0} • المثبتة: ${payload.announcements_summary?.pinned_count || 0}`,
-            rate: payload.announcements_summary?.avg_read_rate ?? 0,
-            accent: "#d97706",
-            iconHtml: icon("megaphone", 20),
           })}
           ${
             isPres
               ? statCard({
-                  to: "/change-requests",
-                  label: "طلبات التعديل",
-                  value: `${payload.change_requests?.pending_count || 0} معلق`,
-                  sub: `المجموع: ${payload.change_requests?.total_count || 0} • نسبة القبول: ${payload.change_requests?.approval_rate ?? 0}%`,
-                  rate: payload.change_requests?.approval_rate ?? 0,
-                  accent: "#d97706",
-                  iconHtml: icon("fileDiff", 20),
-                })
-              : statCard({
-                  to: "/change-requests",
-                  label: "طلباتي للتعديل",
-                  value: `${payload.my_change_requests?.pending || 0} معلق`,
-                  sub: `مقبول: ${payload.my_change_requests?.approved || 0} • مرفوض: ${payload.my_change_requests?.rejected || 0}`,
-                  rate: payload.my_change_requests?.approval_rate ?? 0,
-                  accent: "#d97706",
-                  iconHtml: icon("fileDiff", 20),
-                })
-          }
-          ${
-            isPres
-              ? statCard({
+                  label: "سجل العمليات",
+                  value: payload.audit_summary?.total_logs ?? 0,
+                  sub: `دخول فاشل (7 أيام): ${payload.audit_summary?.failed_logins_7d ?? 0}`,
                   to: "/audit-logs",
-                  label: "سجل العمليات والأمان",
-                  value: `${payload.audit_summary?.total_logs || 0} سجل`,
-                  sub: `فشل دخول (7 أيام): ${payload.audit_summary?.failed_logins_7d || 0} • مجمدون: ${payload.frozen_accounts?.length || 0}`,
-                  accent: "#dc4a2d",
-                  iconHtml: icon("shield", 20),
                 })
               : ""
           }
         </div>
 
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header">
-              <h3 class="card-title">توزيع حالات المهام</h3>
-              <a href="/tasks" data-link="/tasks" class="btn btn-ghost btn-sm">إدارة المهام ${icon("arrowLeft", 13)}</a>
+        <div class="grid-asymmetric">
+          <div class="stack-md">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">أداء التيمات حسب السكور (${esc(tp.period_name || "الشهر الحالي")})</h2>
+                  <div style="font-size:12px;color:var(--text-muted)">المتوسط العام: ${esc(tp.overall_average ?? 0)}</div>
+                </div>
+                <a href="/scoring" data-link="/scoring" class="btn btn-secondary btn-sm">نظام السكور</a>
+              </div>
+              ${
+                teamsPerf.length
+                  ? `<div class="table-wrap">
+                      <table class="table">
+                        <thead><tr><th>التيم</th><th>الأعضاء</th><th>متوسط السكور</th><th>الحضور الشهري</th></tr></thead>
+                        <tbody>
+                          ${teamsPerf
+                            .map((t) => {
+                              const attRow = attTeams.find((a) => String(a.team_id) === String(t.team_id));
+                              return `
+                                <tr>
+                                  <td><a href="/teams/${esc(t.team_id)}" data-link="/teams/${esc(t.team_id)}" style="font-weight:600;color:var(--brand)">${esc(t.team_code)}</a></td>
+                                  <td>${esc(t.members_count)}</td>
+                                  <td><strong>${esc(t.average_total_score)}</strong></td>
+                                  <td>${attRow ? `${esc(attRow.attendance_rate)}%` : "—"}</td>
+                                </tr>
+                              `;
+                            })
+                            .join("")}
+                        </tbody>
+                      </table>
+                    </div>`
+                  : `<div style="color:var(--text-muted);font-size:13px">لا توجد تقييمات مسجلة في الفترة الحالية بعد.</div>`
+              }
             </div>
-            <div style="display:flex;flex-direction:column;gap:12px">
-              ${statusEntries
-                .map(([st, count], idx) => {
-                  const pct = payload.tasks?.total_assignments ? Math.round((count / payload.tasks.total_assignments) * 100) : 0;
-                  return `
-                    <div class="clickable-row" data-link="/tasks" style="padding:6px 8px;border-radius:8px">
-                      <div style="display:flex;justify-content:space-between;margin-bottom:5px;font-size:13px">
-                        <span>${statusBadge(st)}</span>
-                        <strong>${count} (${pct}%)</strong>
+
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">الفعاليات القادمة (${(payload.upcoming_events || []).length})</h2>
+                <a href="/events" data-link="/events" style="font-size:12.5px;color:var(--brand)">عرض الكل</a>
+              </div>
+              <div class="stack-sm">
+                ${(payload.upcoming_events || [])
+                  .map(
+                    (evItem) => `
+                    <div class="row-between" style="padding:9px 12px;border-radius:8px;background:var(--bg-subtle)">
+                      <div>
+                        <strong style="font-size:13.5px">${esc(evItem.title)}</strong>
+                        <div style="font-size:12px;color:var(--text-muted)">${esc(fmtDateTime(evItem.start_datetime))} · تحضير ${esc(evItem.checklist_done)}/${esc(evItem.checklist_total)}</div>
                       </div>
-                      ${progressBar((count / maxTaskStat) * 100, PALETTE[idx % PALETTE.length])}
+                      ${statusBadge(evItem.status)}
                     </div>
-                  `;
-                })
-                .join("")}
+                  `
+                  )
+                  .join("") || `<div style="color:var(--text-muted);font-size:13px">لا توجد فعاليات قادمة.</div>`}
+              </div>
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-header">
-              <h3 class="card-title">متوسط أداء التيمات (${esc(payload.team_performance?.period_name || "لا توجد فترة")})</h3>
-              <a href="/scoring" data-link="/scoring" class="btn btn-ghost btn-sm">لوحة السكور ${icon("arrowLeft", 13)}</a>
-            </div>
-            ${
-              (payload.team_performance?.teams || []).length === 0
-                ? `<p style="color:var(--text-muted)">لا توجد بيانات تقييم بعد.</p>`
-                : `<div style="display:flex;flex-direction:column;gap:10px">
-                  ${payload.team_performance.teams
-                    .map(
-                      (t, idx) => `
-                    <div class="clickable-row" data-link="${t.team_id ? `/teams/${t.team_id}` : "/scoring"}" style="padding:6px 8px;border-radius:8px">
-                      <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
-                        <strong>تيم ${esc(t.team_code)}</strong>
-                        <span>${t.average_total_score}% (${t.members_count} عضو)</span>
+          <div class="stack-md">
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">${isPres ? "طلبات تنتظر الموافقة" : "أحدث طلباتي المرسلة"}</h2>
+                ${isPres ? `<a href="/change-requests" data-link="/change-requests" style="font-size:12.5px;color:var(--brand)">فتح الطلبات</a>` : ""}
+              </div>
+              <div class="stack-sm">
+                ${(cr.latest || [])
+                  .map(
+                    (item) => `
+                    <div class="row-between" style="padding:9px 12px;border-radius:8px;background:var(--bg-subtle)">
+                      <div style="min-width:0">
+                        <strong style="font-size:13px">${esc(item.action)} — ${esc(item.target_model)}</strong>
+                        <div style="font-size:12px;color:var(--text-muted)">${esc(item.reason)}</div>
                       </div>
-                      ${progressBar(t.average_total_score, PALETTE[idx % PALETTE.length])}
+                      ${item.status ? statusBadge(item.status) : badge("معلق", "amber")}
                     </div>
                   `
-                    )
-                    .join("")}
-                </div>`
+                  )
+                  .join("") || `<div style="color:var(--text-muted);font-size:13px">لا توجد طلبات مسجلة.</div>`}
+              </div>
+            </div>
+
+            ${
+              isPres && (payload.frozen_accounts || []).length
+                ? `<div class="card">
+                    <div class="card-header"><h2 class="card-title">حسابات مجمدة (${payload.frozen_accounts.length})</h2></div>
+                    <div class="stack-sm">
+                      ${payload.frozen_accounts
+                        .map(
+                          (f) => `
+                          <div class="row-between" style="padding:9px 12px;border-radius:8px;background:var(--bg-subtle)">
+                            <div><strong>${esc(f.full_name)}</strong> <span style="font-size:12px;color:var(--text-muted)">${esc(f.team_code || "")}</span><div style="font-size:12px;color:var(--text-muted)">${esc(f.frozen_reason)}</div></div>
+                            ${badge("مجمد", "amber")}
+                          </div>
+                        `
+                        )
+                        .join("")}
+                    </div>
+                  </div>`
+                : ""
             }
+
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">أحدث الإعلانات</h2>
+                <a href="/announcements" data-link="/announcements" style="font-size:12.5px;color:var(--brand)">عرض الكل</a>
+              </div>
+              <div class="stack-sm">
+                ${(payload.recent_announcements || [])
+                  .map(
+                    (a) => `
+                    <div class="row-between" style="padding:9px 12px;border-radius:8px;background:var(--bg-subtle)">
+                      <strong style="font-size:13px">${esc(a.title)}</strong>
+                      <span style="font-size:11.5px;color:var(--text-muted)">${esc(a.reads_count)} مشاهدة</span>
+                    </div>
+                  `
+                  )
+                  .join("") || `<div style="color:var(--text-muted);font-size:13px">لا توجد إعلانات حالياً.</div>`}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    bindLinks(container);
+    return;
+  }
+
+  // ===================== HEAD / CONSULTANT / VICE =====================
+  if (kind === "head" || kind === "vice") {
+    const tk = payload.tasks || {};
+    const awaiting = payload.awaiting_review?.items || payload.new_submissions || [];
+    const deadlines = payload.upcoming_deadlines || [];
+    const workloads = payload.member_workloads || [];
+    const scProg = payload.head_scoring_progress || {};
+    const scTotal = (scProg.scored_members ?? 0) + (scProg.unscored_members ?? 0);
+    const scRate = scTotal ? Math.round(((scProg.scored_members ?? 0) / scTotal) * 100) : 0;
+
+    container.innerHTML = `
+      <div class="stack-lg">
+        <div class="page-header">
+          <div class="page-title-wrap">
+            <div class="page-icon">${icon("dashboard", 18)}</div>
+            <div>
+              <h1 class="page-title">${kind === "head" ? "لوحة تحكم قيادة التيم" : "لوحة تحكم الفايس"} — ${esc(payload.team_code || "")}</h1>
+              <div class="page-subtitle">${kind === "vice" ? "عرض كامل لبيانات ومؤشرات التيم (قراءة ومتابعة بدون تحكم)" : "متابعة تسليمات التيم، المواعيد القادمة، وتقدم التقييم"}</div>
+            </div>
           </div>
         </div>
 
-        <div class="grid-2">
+        <div class="grid-stats">
+          ${statCard({
+            label: "إنجاز مهام التيم",
+            value: `${tk.completion_rate ?? 0}%`,
+            sub: `منجز ${tk.accepted_assignments ?? 0} من ${tk.total_assignments ?? 0} · ${tk.total_tasks ?? 0} مهمة`,
+            rate: tk.completion_rate ?? 0,
+            to: "/tasks",
+          })}
+          ${statCard({
+            label: "بانتظار المراجعة",
+            value: payload.awaiting_review?.count ?? awaiting.length,
+            sub: "تسليمات جديدة",
+            to: "/tasks",
+          })}
+          ${statCard({
+            label: "نسبة حضور الشهر",
+            value: `${payload.attendance_rate ?? 0}%`,
+            rate: payload.attendance_rate ?? 0,
+            to: "/meetings",
+          })}
+          ${statCard({
+            label: "تقدم تقييم الهيد",
+            value: `${scProg.scored_members ?? 0}/${scTotal}`,
+            sub: scProg.period_name || "الشهر الحالي",
+            rate: scRate,
+            to: "/scoring",
+          })}
+        </div>
+
+        <div class="grid-asymmetric">
           <div class="card">
             <div class="card-header">
-              <h3 class="card-title">نسبة الحضور الشهرية للتيمات</h3>
-              <a href="/meetings" data-link="/meetings" class="btn btn-ghost btn-sm">الاجتماعات ${icon("arrowLeft", 13)}</a>
+              <h2 class="card-title">أعباء أعضاء التيم</h2>
+              <a href="${user?.team ? `/teams/${esc(user.team)}` : "/users"}" data-link="${user?.team ? `/teams/${esc(user.team)}` : "/users"}" style="font-size:12.5px;color:var(--brand)">تفاصيل التيم</a>
             </div>
-            <div style="display:flex;flex-direction:column;gap:10px">
-              ${(payload.attendance_by_team || [])
-                .map(
-                  (a, idx) => `
-                <div class="clickable-row" data-link="${a.team_id ? `/teams/${a.team_id}` : "/meetings"}" style="padding:6px 8px;border-radius:8px">
-                  <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
-                    <strong>تيم ${esc(a.team_code)}</strong>
-                    <span>${a.rate}% (${a.present}/${a.total})</span>
-                  </div>
-                  ${progressBar(a.rate, PALETTE[(idx + 1) % PALETTE.length])}
+            ${
+              workloads.length
+                ? `<div class="table-wrap">
+                    <table class="table">
+                      <thead><tr><th>العضو</th><th>الدور</th><th>المهام المفتوحة</th></tr></thead>
+                      <tbody>
+                        ${workloads.map((w) => `<tr><td><strong>${esc(w.full_name)}</strong></td><td>${badge(esc(w.role), "slate")}</td><td>${esc(w.open_tasks)}</td></tr>`).join("")}
+                      </tbody>
+                    </table>
+                  </div>`
+                : `<div style="color:var(--text-muted);font-size:13px">لا يوجد أعضاء مسجلون.</div>`
+            }
+          </div>
+
+          <div class="stack-md">
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">تسليمات بانتظار المراجعة</h2></div>
+              <div class="stack-sm">
+                ${awaiting
+                  .map(
+                    (it) => `
+                    <a href="${it.task_id ? `/tasks/${esc(it.task_id)}` : "/tasks"}" data-link="${it.task_id ? `/tasks/${esc(it.task_id)}` : "/tasks"}" class="row-between" style="padding:9px 12px;border-radius:8px;background:var(--bg-subtle)">
+                      <div><strong style="font-size:13px">${esc(it.task_title)}</strong><div style="font-size:12px;color:var(--text-muted)">${esc(it.assignee_name)}</div></div>
+                      ${badge("مراجعة", "cyan")}
+                    </a>
+                  `
+                  )
+                  .join("") || `<div style="color:var(--text-muted);font-size:13px">لا توجد تسليمات معلقة.</div>`}
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">مواعيد تسليم قادمة</h2></div>
+              <div class="stack-sm">
+                ${deadlines
+                  .map(
+                    (d) => `
+                    <a href="/tasks/${esc(d.id)}" data-link="/tasks/${esc(d.id)}" class="row-between" style="padding:9px 12px;border-radius:8px;background:var(--bg-subtle)">
+                      <strong style="font-size:13px">${esc(d.title)}</strong>
+                      <span style="font-size:12px;color:var(--text-muted)">${esc(fmtDateTime(d.deadline))}</span>
+                    </a>
+                  `
+                  )
+                  .join("") || `<div style="color:var(--text-muted);font-size:13px">لا توجد مواعيد قريبة.</div>`}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    bindLinks(container);
+    return;
+  }
+
+  // ===================== HR / HEAD HR =====================
+  if (kind === "hr") {
+    const att = payload.attendance || {};
+    const sc = payload.scoring_progress || {};
+    const scRate = sc.total_members ? Math.round(((sc.hr_scored_count ?? 0) / sc.total_members) * 100) : 0;
+    const tpTeams = Array.isArray(payload.team_performance?.teams) ? payload.team_performance.teams : [];
+
+    container.innerHTML = `
+      <div class="stack-lg">
+        <div class="page-header">
+          <div class="page-title-wrap">
+            <div class="page-icon">${icon("dashboard", 18)}</div>
+            <div>
+              <h1 class="page-title">${role === "HEAD_HR" ? "لوحة تحكم Head HR" : "لوحة تحكم مراقب الـ HR"}</h1>
+              <div class="page-subtitle">متابعة الحضور، المحاضر، التقييمات الشهرية، وتقارير الجودة</div>
+            </div>
+          </div>
+          ${role === "HEAD_HR" ? `<a href="/scoring" data-link="/scoring" class="btn btn-primary btn-sm">${icon("upload", 14)} رفع تقرير HR الشهري</a>` : ""}
+        </div>
+
+        <div class="grid-stats">
+          ${statCard({ label: "حضور الشهر", value: `${att.month_rate ?? 0}%`, sub: `إجمالي السجلات: ${att.month_records ?? 0}`, rate: att.month_rate ?? 0, to: "/meetings" })}
+          ${statCard({ label: "حضور اليوم", value: `${att.today_rate ?? 0}%`, rate: att.today_rate ?? 0, to: "/meetings" })}
+          ${statCard({ label: "تقدم تقييمات HR", value: `${sc.hr_scored_count ?? 0}/${sc.total_members ?? 0}`, sub: sc.period_name || "الشهر الحالي", rate: scRate, to: "/scoring" })}
+          ${statCard({ label: "تحذيرات الغياب", value: (payload.absence_warnings || []).length, to: "/users" })}
+          ${statCard({ label: "محاضر قيد الاعتماد", value: (payload.draft_minutes || []).length, to: "/meetings" })}
+        </div>
+
+        <div class="grid-asymmetric">
+          <div class="stack-md">
+            ${
+              tpTeams.length
+                ? `<div class="card">
+                    <div class="card-header"><h2 class="card-title">ملخص سكور التيمات</h2></div>
+                    <div class="table-wrap">
+                      <table class="table">
+                        <thead><tr><th>التيم</th><th>الأعضاء</th><th>متوسط السكور</th></tr></thead>
+                        <tbody>
+                          ${tpTeams.map((t) => `<tr><td><a href="/teams/${esc(t.team_id)}" data-link="/teams/${esc(t.team_id)}" style="font-weight:600;color:var(--brand)">${esc(t.team_code)}</a></td><td>${esc(t.members_count)}</td><td><strong>${esc(t.average_total_score)}</strong></td></tr>`).join("")}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>`
+                : ""
+            }
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">محاضر بحاجة للاعتماد</h2></div>
+              <div class="stack-sm">
+                ${(payload.draft_minutes || [])
+                  .map(
+                    (m) => `
+                    <a href="/meetings/${esc(m.meeting_id)}" data-link="/meetings/${esc(m.meeting_id)}" class="row-between" style="padding:9px 12px;border-radius:8px;background:var(--bg-subtle)">
+                      <strong>${esc(m.meeting_title)}</strong>
+                      <span style="font-size:12px;color:var(--text-muted)">${esc(fmtDate(m.date))}</span>
+                    </a>
+                  `
+                  )
+                  .join("") || `<div style="color:var(--text-muted);font-size:13px">كل المحاضر معتمدة.</div>`}
+              </div>
+            </div>
+          </div>
+
+          <div class="stack-md">
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">اجتماعات بدون كشف حضور</h2></div>
+              <div class="stack-sm">
+                ${(payload.meetings_without_attendance || [])
+                  .map(
+                    (m) => `
+                    <a href="/meetings/${esc(m.id)}" data-link="/meetings/${esc(m.id)}" class="row-between" style="padding:9px 12px;border-radius:8px;background:var(--bg-subtle)">
+                      <strong>${esc(m.title)}</strong>
+                      <span style="font-size:12px;color:var(--text-muted)">${esc(fmtDate(m.date))}</span>
+                    </a>
+                  `
+                  )
+                  .join("") || `<div style="color:var(--text-muted);font-size:13px">تم تسجيل حضور كافة الاجتماعات.</div>`}
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">حسابات مجمدة</h2></div>
+              <div class="stack-sm">
+                ${(payload.frozen_members || [])
+                  .map(
+                    (f) => `
+                    <div class="row-between" style="padding:9px 12px;border-radius:8px;background:var(--bg-subtle)">
+                      <div><strong>${esc(f.full_name)}</strong> ${f.team_code ? badge(esc(f.team_code), "cyan") : ""}<div style="font-size:12px;color:var(--text-muted)">${esc(f.frozen_reason)}</div></div>
+                      ${badge("مجمد", "amber")}
+                    </div>
+                  `
+                  )
+                  .join("") || `<div style="color:var(--text-muted);font-size:13px">لا توجد حسابات مجمدة.</div>`}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    bindLinks(container);
+    return;
+  }
+
+  // ===================== MEMBER =====================
+  const tasks = payload.tasks || [];
+  const meetings = payload.meetings || [];
+  const events = payload.events || [];
+  const anns = payload.anns || [];
+
+  container.innerHTML = `
+    <div class="stack-lg">
+      <div class="page-header">
+        <div class="page-title-wrap">
+          <div class="page-icon">${icon("dashboard", 18)}</div>
+          <div>
+            <h1 class="page-title">مرحباً، ${esc(user?.full_name)}</h1>
+            <div class="page-subtitle">ملخص مهام واجتماعات وفعاليات ${user?.team_code ? `تيم ${esc(user.team_code)}` : "حسابك"}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-stats">
+        ${statCard({ label: "مهام التيم النشطة", value: tasks.length, to: "/tasks" })}
+        ${statCard({ label: "اجتماعات التيم", value: meetings.length, to: "/meetings" })}
+        ${statCard({ label: "فعاليات التيم", value: events.length, to: "/events" })}
+        ${user?.team ? statCard({ label: "فريقي", value: user?.team_code || "التيم", sub: "عرض زملاء التيم", to: "/my-team" }) : ""}
+      </div>
+
+      <div class="grid-asymmetric">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">مهام التيم المطلوبة</h2>
+            <a href="/tasks" data-link="/tasks" style="font-size:12.5px;color:var(--brand)">كل المهام</a>
+          </div>
+          <div class="stack-sm">
+            ${tasks
+              .slice(0, 6)
+              .map(
+                (t) => `
+                <a href="/tasks/${esc(t.id)}" data-link="/tasks/${esc(t.id)}" class="row-between" style="padding:9px 12px;border-radius:8px;background:var(--bg-subtle)">
+                  <div><strong style="font-size:13.5px">${esc(t.title)}</strong><div style="font-size:12px;color:var(--text-muted)">${esc(fmtDateTime(t.deadline))}</div></div>
+                  ${statusBadge(t.overall_status)}
+                </a>
+              `
+              )
+              .join("") || `<div style="color:var(--text-muted);font-size:13px">لا توجد مهام نشطة حالياً.</div>`}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">أحدث الإعلانات</h2>
+            <a href="/announcements" data-link="/announcements" style="font-size:12.5px;color:var(--brand)">عرض الكل</a>
+          </div>
+          <div class="stack-sm">
+            ${anns
+              .slice(0, 4)
+              .map(
+                (a) => `
+                <div style="padding:9px 12px;border-radius:8px;background:var(--bg-subtle)">
+                  <strong style="font-size:13.5px">${esc(a.title)}</strong>
+                  <div style="font-size:12px;color:var(--text-muted);margin-top:2px">${esc((a.body || "").slice(0, 95))}</div>
                 </div>
               `
-                )
-                .join("")}
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-header">
-              <h3 class="card-title">الفعاليات القادمة وتجهيزها</h3>
-              <a href="/events" data-link="/events" class="btn btn-ghost btn-sm">الفعاليات ${icon("arrowLeft", 13)}</a>
-            </div>
-            ${
-              (payload.upcoming_events || []).length === 0
-                ? `<p style="color:var(--text-muted)">لا توجد فعاليات قادمة حالياً.</p>`
-                : `<div style="display:flex;flex-direction:column;gap:10px">
-                  ${payload.upcoming_events
-                    .map(
-                      (ev) => `
-                    <div class="clickable-row" data-link="/events" style="padding:8px;border-radius:8px;border:1px solid var(--border-color)">
-                      <div style="display:flex;justify-content:space-between;margin-bottom:4px">
-                        <strong>${esc(ev.title)}</strong>
-                        ${statusBadge(ev.status)}
-                      </div>
-                      <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px">
-                        ${fmtDate(ev.start_datetime)} • إنجاز التجهيز: ${ev.checklist_percentage}%
-                      </div>
-                      ${progressBar(ev.checklist_percentage, "#0891b2")}
-                    </div>
-                  `
-                    )
-                    .join("")}
-                </div>`
-            }
+              )
+              .join("") || `<div style="color:var(--text-muted);font-size:13px">لا توجد إعلانات حالياً.</div>`}
           </div>
         </div>
-      </div>
-    `;
-    bindLinks(container);
-    return;
-  }
-
-  if (kind === "head" || kind === "vice") {
-    container.innerHTML = `
-      <div class="page-stack">
-        <div class="grid-4">
-          ${statCard({ to: "/tasks", label: `مهام تيم ${payload.team_code}`, value: payload.tasks?.total_tasks || 0, sub: `متأخرة: ${payload.tasks?.overdue_count || 0}`, accent: "#5b46c4", iconHtml: icon("tasks", 20) })}
-          ${statCard({ to: "/tasks", label: kind === "head" ? "بانتظار مراجعتي" : "تسليمات للمتابعة", value: kind === "head" ? payload.awaiting_review?.count || 0 : payload.new_submissions?.length || 0, accent: "#7c5cd6", iconHtml: icon("calendar", 20) })}
-          ${kind === "head" ? statCard({ to: "/meetings", label: "نسبة حضور التيم", value: `${payload.attendance_rate || 0}%`, accent: "#0891b2", iconHtml: icon("users", 20) }) : ""}
-          ${kind === "head" ? statCard({ to: "/scoring", label: "تقدم سكور الهيد", value: `${payload.head_scoring_progress?.scored_members || 0} / ${(payload.head_scoring_progress?.scored_members || 0) + (payload.head_scoring_progress?.unscored_members || 0)}`, sub: payload.head_scoring_progress?.period_name || "", accent: "#2563eb", iconHtml: icon("award", 20) }) : ""}
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header"><h3 class="card-title">الديدلاينات القريبة (7 أيام)</h3></div>
-            ${
-              (payload.upcoming_deadlines || []).length === 0
-                ? `<p style="color:var(--text-muted)">لا توجد مهام قريبة.</p>`
-                : `<div class="table-wrap"><table><thead><tr><th>المهمة</th><th>الموعد</th></tr></thead><tbody>
-                  ${payload.upcoming_deadlines
-                    .map(
-                      (t) => `<tr class="clickable-row" data-link="/tasks/${esc(t.id)}"><td><strong>${esc(t.title)}</strong></td><td>${fmtDate(t.deadline)}</td></tr>`
-                    )
-                    .join("")}
-                </tbody></table></div>`
-            }
-          </div>
-          ${
-            kind === "head"
-              ? `<div class="card"><div class="card-header"><h3 class="card-title">أحمال الأعضاء</h3></div>
-                  <div class="table-wrap"><table><thead><tr><th>العضو</th><th>الدور</th><th>المهام المفتوحة</th></tr></thead><tbody>
-                    ${(payload.member_workloads || [])
-                      .map((m) => `<tr><td><strong>${esc(m.full_name)}</strong></td><td>${esc(m.role)}</td><td><strong style="color:var(--brand-violet)">${m.open_tasks}</strong></td></tr>`)
-                      .join("")}
-                  </tbody></table></div></div>`
-              : ""
-          }
-        </div>
-      </div>
-    `;
-    bindLinks(container);
-    return;
-  }
-
-  if (kind === "hr") {
-    container.innerHTML = `
-      <div class="page-stack">
-        <div class="grid-4">
-          ${statCard({ to: "/meetings", label: "نسبة الحضور هذا الشهر", value: `${payload.attendance?.month_rate || 0}%`, sub: `سجلات: ${payload.attendance?.month_records || 0}`, accent: "#0891b2", iconHtml: icon("users", 20) })}
-          ${statCard({ label: "تحذيرات الغياب", value: payload.absence_warnings?.length || 0, accent: "#d97706", iconHtml: icon("shield", 20) })}
-          ${statCard({ label: "حسابات مجمدة", value: payload.frozen_members?.length || 0, accent: "#dc4a2d", iconHtml: icon("lock", 20) })}
-          ${statCard({ to: "/scoring", label: "تقدم السكور (HR / Head)", value: `${payload.scoring_progress?.hr_scored_count || 0} / ${payload.scoring_progress?.head_submitted_count || 0}`, sub: `من ${payload.scoring_progress?.total_members || 0} عضو`, accent: "#5b46c4", iconHtml: icon("award", 20) })}
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header"><h3 class="card-title">محاضر بانتظار الاعتماد</h3></div>
-            ${
-              (payload.draft_minutes || []).length === 0
-                ? `<p style="color:var(--text-muted)">لا توجد محاضر معلقة.</p>`
-                : `<ul>${payload.draft_minutes
-                    .map(
-                      (m) => `<li class="clickable-row" data-link="/meetings/${esc(m.meeting_id)}" style="margin-bottom:8px;padding:6px;border-radius:6px"><strong>${esc(m.meeting_title)}</strong> — ${esc(m.date)}</li>`
-                    )
-                    .join("")}</ul>`
-            }
-          </div>
-          <div class="card">
-            <div class="card-header"><h3 class="card-title">تحذيرات الغياب والمجمدون</h3></div>
-            ${(payload.absence_warnings || []).map((w) => `<div class="alert alert-warning">تحذير (غيابان بدون عذر): <strong>${esc(w.full_name)}</strong> (${esc(w.team_code)})</div>`).join("")}
-            ${(payload.frozen_members || []).map((f) => `<div class="alert alert-error">مجمد: <strong>${esc(f.full_name)}</strong> — ${esc(f.frozen_reason)}</div>`).join("")}
-            ${!(payload.absence_warnings || []).length && !(payload.frozen_members || []).length ? `<p style="color:var(--text-muted)">لا توجد تحذيرات أو حسابات مجمدة.</p>` : ""}
-          </div>
-        </div>
-      </div>
-    `;
-    bindLinks(container);
-    return;
-  }
-
-  // Member Overview
-  container.innerHTML = `
-    <div class="page-stack">
-      <div class="grid-3">
-        ${statCard({ to: "/tasks", label: "مهامي المسندة", value: payload.mine?.length || 0, accent: "#5b46c4", iconHtml: icon("tasks", 20) })}
-        ${statCard({ to: "/events", label: "الفعاليات المتاحة", value: payload.events?.length || 0, accent: "#0891b2", iconHtml: icon("events", 20) })}
-        ${statCard({ to: "/announcements", label: "الإعلانات", value: payload.anns?.length || 0, accent: "#2563eb", iconHtml: icon("megaphone", 20) })}
-      </div>
-
-      <div class="card">
-        <div class="card-header"><h3 class="card-title">مهامي الحالية</h3></div>
-        ${
-          (payload.mine || []).length === 0
-            ? `<p style="color:var(--text-muted)">لا توجد مهام مسندة لك حالياً.</p>`
-            : `<div class="table-wrap"><table><thead><tr><th>المهمة</th><th>الحالة</th><th>الموعد النهائي</th></tr></thead><tbody>
-              ${payload.mine
-                .map(
-                  (a) => `<tr class="clickable-row" data-link="/tasks/${esc(a.task)}"><td><strong>${esc(a.task_title)}</strong></td><td>${statusBadge(a.status)}</td><td>${fmtDateTime(a.task_deadline)}</td></tr>`
-                )
-                .join("")}
-            </tbody></table></div>`
-        }
       </div>
     </div>
   `;

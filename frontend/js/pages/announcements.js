@@ -4,182 +4,206 @@ import { icon } from "../icons.js";
 import { badge, closeModal, emptyState, esc, fmtDateTime, loadingBox, openModal } from "../ui.js";
 
 export async function renderAnnouncementsPage(container) {
-  let items = [];
+  const canCreate = can("announcement.create");
+  let announcements = [];
   let teams = [];
-  let error = "";
 
-  const load = async () => {
-    container.innerHTML = loadingBox();
+  container.innerHTML = loadingBox();
+
+  async function loadAll() {
     try {
-      const [aRes, tRes] = await Promise.all([apiRequest("/announcements/"), apiRequest("/teams/")]);
-      items = aRes.results || [];
-      teams = tRes.results || [];
-      paint();
+      const [annRes, teamRes] = await Promise.all([
+        apiRequest("/announcements/"),
+        canCreate ? apiRequest("/teams/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+      ]);
+      announcements = annRes.results || [];
+      teams = teamRes.results || [];
+      render();
     } catch (err) {
       container.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
     }
-  };
+  }
 
-  const openEditorModal = (existing = null) => {
-    const selTeams = new Set(existing?.teams || []);
-    let scope = existing?.scope || "ALL";
+  function openAnnouncementModal(ann = null) {
+    const isEdit = Boolean(ann);
+    const teamSet = new Set((ann?.teams || []).map(String));
     openModal(
-      existing ? "تعديل الإعلان" : "إنشاء إعلان رسمي",
+      isEdit ? "تعديل الإعلان" : "نشر إعلان جديد",
       `
-        <form id="ann-form">
-          <div class="field"><label>العنوان</label><input class="input" id="ann-title" value="${esc(existing?.title || "")}" required /></div>
-          <div class="field"><label>نص الإعلان</label><textarea class="textarea" id="ann-body" rows="4" required>${esc(existing?.body || "")}</textarea></div>
+        <form id="ann-form" class="stack-md">
+          <div id="ann-err"></div>
+          <div class="field"><label class="label">العنوان</label><input class="input" name="title" required value="${esc(ann?.title || "")}" /></div>
+          <div class="field"><label class="label">نص الإعلان</label><textarea class="textarea" name="body" rows="4" required>${esc(ann?.body || "")}</textarea></div>
           <div class="grid-2">
             <div class="field">
-              <label>النطاق</label>
-              <select class="select" id="ann-scope">
-                <option value="ALL" ${scope === "ALL" ? "selected" : ""}>كل الاتحاد</option>
-                <option value="TEAMS" ${scope === "TEAMS" ? "selected" : ""}>تيمات محددة</option>
+              <label class="label">النطاق</label>
+              <select class="select" name="scope" id="ann-scope">
+                <option value="ALL" ${ann?.scope === "ALL" ? "selected" : ""}>الاتحاد بالكامل</option>
+                <option value="TEAMS" ${ann?.scope === "TEAMS" ? "selected" : ""}>تيمات محددة</option>
               </select>
             </div>
             <div class="field">
-              <label>الأولوية</label>
-              <select class="select" id="ann-priority">
-                <option value="NORMAL" ${existing?.priority !== "IMPORTANT" ? "selected" : ""}>عادي</option>
-                <option value="IMPORTANT" ${existing?.priority === "IMPORTANT" ? "selected" : ""}>مهم</option>
+              <label class="label">الأهمية</label>
+              <select class="select" name="priority">
+                <option value="NORMAL" ${ann?.priority === "NORMAL" ? "selected" : ""}>عادي</option>
+                <option value="IMPORTANT" ${ann?.priority === "IMPORTANT" ? "selected" : ""}>مهم</option>
               </select>
             </div>
           </div>
-          <div class="field" id="ann-teams-wrap" style="display:${scope === "TEAMS" ? "block" : "none"}">
-            <label>التيمات المستهدفة</label>
-            <div style="display:flex;gap:12px;flex-wrap:wrap">
+          <div class="field" id="ann-teams-wrap">
+            <label class="label">التيمات المستهدفة</label>
+            <div class="grid-3" style="padding:8px;border:1px solid var(--border);border-radius:10px">
               ${teams
                 .map(
-                  (t) => `<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="ann-team-cb" value="${t.id}" ${selTeams.has(t.id) ? "checked" : ""} /> ${esc(t.code)}</label>`
+                  (t) => `<label style="display:flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" name="teams" value="${esc(t.id)}" ${teamSet.has(String(t.id)) ? "checked" : ""} /><span>${esc(t.code)}</span></label>`
                 )
                 .join("")}
             </div>
           </div>
-          <div class="field">
-            <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="ann-pinned" ${existing?.is_pinned ? "checked" : ""} /> تثبيت الإعلان بالأعلى</label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer">
+            <input type="checkbox" name="is_pinned" ${ann?.is_pinned ? "checked" : ""} />
+            <span>تثبيت الإعلان في الأعلى</span>
+          </label>
+          <div class="row-end">
+            <button type="button" class="btn btn-secondary" id="ann-cancel">إلغاء</button>
+            <button type="submit" class="btn btn-primary">${isEdit ? "حفظ" : "نشر"}</button>
           </div>
-          <button type="submit" class="btn btn-primary">${existing ? "حفظ التعديلات" : "نشر الإعلان"}</button>
         </form>
       `,
       (slot) => {
-        slot.querySelector("#ann-scope")?.addEventListener("change", (e) => {
-          slot.querySelector("#ann-teams-wrap").style.display = e.target.value === "TEAMS" ? "block" : "none";
-        });
+        const scSel = slot.querySelector("#ann-scope");
+        const tw = slot.querySelector("#ann-teams-wrap");
+        const sync = () => {
+          tw.style.display = scSel.value === "TEAMS" ? "flex" : "none";
+        };
+        sync();
+        scSel?.addEventListener("change", sync);
+        slot.querySelector("#ann-cancel")?.addEventListener("click", closeModal);
         slot.querySelector("#ann-form")?.addEventListener("submit", async (e) => {
           e.preventDefault();
-          const sc = slot.querySelector("#ann-scope").value;
+          const fd = new FormData(e.target);
           const payload = {
-            title: slot.querySelector("#ann-title").value.trim(),
-            body: slot.querySelector("#ann-body").value.trim(),
-            scope: sc,
-            teams: sc === "TEAMS" ? [...slot.querySelectorAll(".ann-team-cb:checked")].map((c) => c.value) : [],
-            priority: slot.querySelector("#ann-priority").value,
-            is_pinned: slot.querySelector("#ann-pinned").checked,
+            title: String(fd.get("title") || "").trim(),
+            body: String(fd.get("body") || "").trim(),
+            scope: fd.get("scope"),
+            priority: fd.get("priority"),
+            is_pinned: slot.querySelector('input[name="is_pinned"]').checked,
+            teams: fd.get("scope") === "TEAMS" ? Array.from(slot.querySelectorAll('input[name="teams"]:checked')).map((c) => c.value) : [],
           };
-          if (existing) {
-            await apiRequest(`/announcements/${existing.id}/`, { method: "PATCH", body: JSON.stringify(payload) });
-          } else {
-            await apiRequest("/announcements/", { method: "POST", body: JSON.stringify(payload) });
+          try {
+            if (isEdit) {
+              await apiRequest(`/announcements/${ann.id}/`, { method: "PATCH", body: JSON.stringify(payload) });
+            } else {
+              await apiRequest("/announcements/", { method: "POST", body: JSON.stringify(payload) });
+            }
+            closeModal();
+            await loadAll();
+          } catch (err) {
+            slot.querySelector("#ann-err").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
           }
-          closeModal();
-          load();
         });
       }
     );
-  };
+  }
 
-  const openReadersModal = async (annId) => {
-    openModal("حالة القراءة والاطلاع", `<div class="alert alert-info">جاري التحميل...</div>`);
-    const info = await apiRequest(`/announcements/${annId}/readers/`);
-    openModal(
-      "حالة القراءة والاطلاع",
-      `
-        <div class="grid-2">
-          <div>
-            <h4>شاهدوا الإعلان (${info.read_count})</h4>
-            ${(info.read || []).map((r) => `<div style="font-size:13px;margin-bottom:4px">• ${esc(r.full_name)} (${esc(r.team_code || "القيادة")})</div>`).join("") || `<span style="color:var(--text-muted);font-size:13px">لا يوجد بعد</span>`}
-          </div>
-          <div>
-            <h4>لم يشاهدوا بعد (${info.unread_count})</h4>
-            ${(info.unread || []).map((u) => `<div style="font-size:13px;margin-bottom:4px;color:var(--brand-orange)">• ${esc(u.full_name)} (${esc(u.team_code || "القيادة")})</div>`).join("") || `<span style="color:var(--text-muted);font-size:13px">الجميع شاهدوا الإعلان</span>`}
-          </div>
-        </div>
-      `
-    );
-  };
-
-  const paint = () => {
-    container.innerHTML = `
-      <div class="page-stack">
-        <div class="card page-header">
-          <div class="page-title-wrap">
-            <div class="page-icon" style="color:var(--brand-amber)">${icon("megaphone", 20)}</div>
+  async function openReadersModal(annId) {
+    openModal("سجل الاطلاع التلقائي", loadingBox(), async (slot) => {
+      try {
+        const res = await apiRequest(`/announcements/${annId}/readers`);
+        const readList = res.read || [];
+        const unreadList = res.unread || [];
+        slot.innerHTML = `
+          <div class="grid-2">
             <div>
-              <h2 style="margin:0;font-size:20px">الإعلانات الرسمية</h2>
-              <span style="font-size:13px;color:var(--text-muted)">التعاميم العامة والموجهة للتيمات (يُسجل الاطلاع تلقائياً فور فتح الإعلانات)</span>
+              <strong style="color:var(--tone-emerald)">اطّلعوا (${readList.length})</strong>
+              <div class="stack-sm" style="margin-top:8px">
+                ${readList.map((u) => `<div style="padding:8px;border-radius:8px;background:var(--bg-subtle);font-size:13px">${esc(u.full_name)}</div>`).join("") || `<span style="font-size:12.5px;color:var(--text-muted)">لا أحد بعد</span>`}
+              </div>
+            </div>
+            <div>
+              <strong style="color:var(--tone-amber)">لم يطّلعوا بعد (${unreadList.length})</strong>
+              <div class="stack-sm" style="margin-top:8px">
+                ${unreadList.map((u) => `<div style="padding:8px;border-radius:8px;background:var(--bg-subtle);font-size:13px">${esc(u.full_name)}</div>`).join("") || `<span style="font-size:12.5px;color:var(--text-muted)">الجميع اطّلعوا</span>`}
+              </div>
             </div>
           </div>
-          ${can("announcement.create") ? `<button type="button" class="btn btn-primary" id="new-ann-btn">${icon("plus", 16)} إعلان جديد</button>` : ""}
+        `;
+      } catch (err) {
+        slot.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+      }
+    });
+  }
+
+  function render() {
+    container.innerHTML = `
+      <div class="stack-lg">
+        <div class="page-header">
+          <div class="page-title-wrap">
+            <div class="page-icon">${icon("megaphone", 20)}</div>
+            <div>
+              <h1 class="page-title">الإعلانات والتعميمات</h1>
+              <div class="page-subtitle">يتم تسجيل المشاهدة تلقائياً فور فتح الإعلان</div>
+            </div>
+          </div>
+          ${canCreate ? `<button type="button" class="btn btn-primary" id="btn-add-ann">${icon("plus", 16)} إعلان جديد</button>` : ""}
         </div>
 
-        ${error ? `<div class="alert alert-error">${esc(error)}</div>` : ""}
-
         ${
-          items.length === 0
-            ? `<div class="card">${emptyState("لا توجد إعلانات حالياً", "", icon("megaphone", 22))}</div>`
-            : `<div style="display:flex;flex-direction:column;gap:14px">
-              ${items
-                .map(
-                  (a) => `
-                <div class="card" style="border-right:4px solid ${a.priority === "IMPORTANT" ? "var(--brand-orange)" : "var(--brand-violet)"}">
-                  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
-                    <div>
-                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <h3 style="margin:0;font-size:17px">${esc(a.title)}</h3>
-                        ${a.is_pinned ? badge("مثبت", "violet") : ""}
-                        ${a.priority === "IMPORTANT" ? badge("مهم", "orange") : ""}
-                        ${badge(a.scope === "ALL" ? "عام للاتحاد" : `تيمات: ${(a.team_codes || []).join("، ")}`, "cyan")}
+          !announcements.length
+            ? emptyState("لا توجد إعلانات حالياً", "", icon("megaphone", 22))
+            : `<div class="stack-md">
+                ${announcements
+                  .map(
+                    (a) => `
+                    <article class="card">
+                      <div class="row-between" style="align-items:flex-start;flex-wrap:wrap">
+                        <div>
+                          <div class="row" style="gap:8px;flex-wrap:wrap">
+                            <strong style="font-size:16.5px">${esc(a.title)}</strong>
+                            ${a.is_pinned ? badge("مثبت", "violet") : ""}
+                            ${a.priority === "IMPORTANT" ? badge("مهم", "orange") : badge("عادي", "cyan")}
+                            ${a.scope === "ALL" ? badge("الاتحاد كله", "blue") : badge("تيمات محددة", "orchid")}
+                          </div>
+                          <div style="font-size:12px;color:var(--text-muted);margin-top:4px">${esc(fmtDateTime(a.created_at))}</div>
+                        </div>
+                        ${
+                          canCreate
+                            ? `<div class="row" style="gap:6px">
+                                <button type="button" class="btn btn-secondary btn-sm btn-readers" data-id="${esc(a.id)}">المشاهدون (${esc(a.read_count ?? 0)})</button>
+                                <button type="button" class="btn btn-ghost btn-sm btn-edit-ann" data-id="${esc(a.id)}">${icon("edit", 14)}</button>
+                                <button type="button" class="btn btn-ghost btn-sm btn-del-ann" data-id="${esc(a.id)}">${icon("trash", 14, "var(--tone-rose)")}</button>
+                              </div>`
+                            : ""
+                        }
                       </div>
-                      <div style="font-size:12px;color:var(--text-muted);margin-top:4px">بواسطة ${esc(a.created_by_name)} • ${fmtDateTime(a.created_at)}</div>
-                    </div>
-                    <div class="toolbar">
-                      ${a.is_read_by_me ? badge("تم الاطلاع تلقائياً", "violet") : ""}
-                      ${
-                        can("announcement.create")
-                          ? `
-                        <button type="button" class="btn btn-secondary btn-sm" data-readers="${a.id}">المشاهدات (${a.read_count})</button>
-                        <button type="button" class="btn btn-ghost btn-sm" data-edit-ann="${a.id}" title="تعديل">${icon("edit", 14)}</button>
-                        <button type="button" class="btn btn-danger btn-sm" data-del-ann="${a.id}" title="حذف">${icon("trash", 14)}</button>
-                      `
-                          : ""
-                      }
-                    </div>
-                  </div>
-                  <p style="margin:12px 0 0;white-space:pre-wrap;font-size:14px">${esc(a.body)}</p>
-                </div>
-              `
-                )
-                .join("")}
-            </div>`
+                      <p style="margin:12px 0 0;white-space:pre-line;color:var(--text-secondary)">${esc(a.body)}</p>
+                    </article>
+                  `
+                  )
+                  .join("")}
+              </div>`
         }
       </div>
     `;
 
-    document.getElementById("new-ann-btn")?.addEventListener("click", () => openEditorModal(null));
-    container.querySelectorAll("[data-readers]").forEach((b) => b.addEventListener("click", () => openReadersModal(b.getAttribute("data-readers"))));
-    container.querySelectorAll("[data-edit-ann]").forEach((b) => {
+    container.querySelector("#btn-add-ann")?.addEventListener("click", () => openAnnouncementModal(null));
+    container.querySelectorAll(".btn-readers").forEach((b) => {
+      b.addEventListener("click", () => openReadersModal(b.dataset.id));
+    });
+    container.querySelectorAll(".btn-edit-ann").forEach((b) => {
       b.addEventListener("click", () => {
-        const target = items.find((x) => x.id === b.getAttribute("data-edit-ann"));
-        if (target) openEditorModal(target);
+        const a = announcements.find((x) => String(x.id) === String(b.dataset.id));
+        if (a) openAnnouncementModal(a);
       });
     });
-    container.querySelectorAll("[data-del-ann]").forEach((b) => {
+    container.querySelectorAll(".btn-del-ann").forEach((b) => {
       b.addEventListener("click", async () => {
-        await apiRequest(`/announcements/${b.getAttribute("data-del-ann")}/`, { method: "DELETE" });
-        load();
+        if (!window.confirm("حذف هذا الإعلان؟")) return;
+        await apiRequest(`/announcements/${b.dataset.id}/`, { method: "DELETE" });
+        await loadAll();
       });
     });
-  };
+  }
 
-  await load();
+  await loadAll();
 }

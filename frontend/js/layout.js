@@ -1,5 +1,5 @@
 import { apiRequest } from "./api.js";
-import { authState, can, logout } from "./auth.js";
+import { authState, can, canAny, logout } from "./auth.js";
 import { icon } from "./icons.js";
 import { navigate } from "./router.js";
 import { renderThemeToggleHtml, toggleTheme } from "./theme.js";
@@ -44,12 +44,12 @@ async function openNotificationsModal() {
           <span style="font-size:13px;color:var(--text-muted)">غير المقروءة تظهر أولاً</span>
           <button type="button" class="btn btn-secondary btn-sm" id="mark-all-notifs-btn">تحديد الكل كمقروء</button>
         </div>
-        <div style="display:flex;flex-direction:column;gap:10px">
+        <div class="stack-sm">
           ${notifs
             .map(
               (n) => `
             <div class="notif-item ${n.is_read ? "" : "unread"}">
-              <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+              <div class="row-between">
                 <strong>${esc(n.title)}</strong>
                 ${
                   !n.is_read
@@ -93,7 +93,10 @@ async function openNotificationsModal() {
 
 export function renderShell(currentPath) {
   const user = authState.user;
+  const role = user?.role;
   const appEl = document.getElementById("app");
+  const isPresident = role === "PRESIDENT";
+  const isMember = role === "MEMBER";
 
   const navGroups = [
     {
@@ -115,29 +118,27 @@ export function renderShell(currentPath) {
     {
       title: "الإدارة والموارد",
       items: [
+        { to: "/my-team", label: "فريقي", ico: "users", show: isMember && Boolean(user?.team) },
         { to: "/users", label: "الأعضاء والتيمات", ico: "users", show: can("user.view") },
         {
           to: "/scoring",
-          label: "نظام السكور",
+          label: "نظام السكور والتقارير",
           ico: "award",
-          show:
-            can("score.hr.view") ||
-            can("score.head.view") ||
-            can("score.total.view") ||
-            can("score.period.manage"),
+          show: canAny("score.hr.view", "score.head.view", "score.total.view", "score.period.manage", "score.hr_report.view"),
         },
-        { to: "/finance", label: "المالية", ico: "wallet", show: can("finance.view") },
+        { to: "/finance", label: "المالية والميزانيات", ico: "wallet", show: can("finance.view") },
         { to: "/partnerships", label: "الشراكات", ico: "briefcase", show: can("partner.view") },
       ],
     },
     {
       title: "الحوكمة والحساب",
       items: [
+        // Strictly visible ONLY to President (`changerequest.view` is President-only)
         {
           to: "/change-requests",
-          label: "طلبات التعديل",
+          label: "طلبات التعديل والموافقات",
           ico: "fileDiff",
-          show: can("changerequest.view") || can("changerequest.create"),
+          show: isPresident && can("changerequest.view"),
         },
         { to: "/audit-logs", label: "سجل العمليات", ico: "shield", show: can("audit.view") },
         { to: "/profile", label: "حسابي", ico: "user", show: true },
@@ -152,15 +153,15 @@ export function renderShell(currentPath) {
       <div id="sidebar-backdrop" class="sidebar-backdrop ${sidebarOpen ? "is-open" : ""}"></div>
       <aside id="app-sidebar" class="sidebar ${sidebarOpen ? "is-open" : "is-closed"}">
         <div class="brand-box">
-          <div style="display:flex;align-items:center;gap:10px">
-            <div class="brand-logo">U</div>
+          <div style="display:flex;align-items:center;gap:9px">
+            <img src="/assets/union-logo.png" alt="شعار الاتحاد" class="brand-logo" />
             <div>
-              <div style="font-weight:800;font-size:15.5px">UNION Platform</div>
-              <div style="font-size:11.5px;opacity:0.8">نظام إدارة الاتحاد الطلابي</div>
+              <div style="font-weight:700;font-size:14px">منصة الاتحاد</div>
+              <div style="font-size:11px;color:var(--text-muted)">UNION Platform</div>
             </div>
           </div>
-          <button type="button" class="btn btn-sm" id="sidebar-close-btn" style="background:rgba(255,255,255,0.14);color:#fff;padding:6px" title="إخفاء القائمة">
-            ${icon("x", 16)}
+          <button type="button" class="btn btn-ghost btn-sm" id="sidebar-close-btn" style="padding:5px" title="إخفاء القائمة">
+            ${icon("x", 15)}
           </button>
         </div>
 
@@ -175,7 +176,7 @@ export function renderShell(currentPath) {
                   .map(
                     (i) => `
                   <a href="${i.to}" data-link="${i.to}" class="nav-item ${isActive(i.to) ? "active" : ""}">
-                    ${icon(i.ico, 17)}
+                    ${icon(i.ico, 16)}
                     <span>${esc(i.label)}</span>
                   </a>
                 `
@@ -186,13 +187,13 @@ export function renderShell(currentPath) {
             .join("")}
         </nav>
 
-        <div style="border-top:1px solid rgba(255,255,255,0.14);padding-top:14px;margin-top:14px">
-          <div style="font-size:13.5px;font-weight:700">${esc(user?.full_name)}</div>
-          <div style="font-size:12px;opacity:0.82;margin-bottom:10px">
-            ${esc(user?.role_display)} ${user?.team_code ? `• ${esc(user.team_code)}` : ""}
+        <div style="border-top:1px solid var(--border);padding-top:12px;margin-top:12px">
+          <div style="font-size:13px;font-weight:600;padding:0 6px">${esc(user?.full_name)}</div>
+          <div style="font-size:11.5px;color:var(--text-muted);padding:0 6px;margin-bottom:8px">
+            ${esc(user?.role_display)} ${user?.team_code ? `· ${esc(user.team_code)}` : ""}
           </div>
-          <button type="button" id="logout-btn" class="btn btn-sm" style="width:100%;background:rgba(255,255,255,0.14);color:#fff">
-            ${icon("logout", 15)} تسجيل الخروج
+          <button type="button" id="logout-btn" class="btn btn-secondary btn-sm" style="width:100%">
+            ${icon("logout", 14)} تسجيل الخروج
           </button>
         </div>
       </aside>
@@ -205,7 +206,9 @@ export function renderShell(currentPath) {
             </button>
             ${badge(esc(user?.role_display), "violet")}
             ${user?.team_code ? badge(`تيم ${esc(user.team_code)}`, "cyan") : ""}
-            ${user?.role === "VICE_PRESIDENT" ? badge("قراءة ومراجعة + طلبات تعديل", "amber") : ""}
+            ${role === "VICE_PRESIDENT" ? badge("عرض شامل + اقتراحات للرئيس", "amber") : ""}
+            ${role === "VICE" ? badge("قراءة ومتابعة التيم فقط", "blue") : ""}
+            ${role === "HEAD_HR" ? badge("تقييم مباشر + طلبات أعضاء للرئيس", "orchid") : ""}
           </div>
 
           <div style="display:flex;align-items:center;gap:10px">
@@ -213,7 +216,7 @@ export function renderShell(currentPath) {
             <button type="button" class="btn btn-secondary btn-sm" id="open-notifs-btn">
               ${icon("bell", 15)}
               <span>الإشعارات</span>
-              <span id="notif-unread-badge" style="display:${unreadCount > 0 ? "inline-block" : "none"};background:var(--brand-orange);color:#fff;border-radius:999px;padding:1px 7px;font-size:11px">${unreadCount}</span>
+              <span id="notif-unread-badge" style="display:${unreadCount > 0 ? "inline-block" : "none"};background:var(--tone-rose);color:#fff;border-radius:999px;padding:1px 7px;font-size:11px">${unreadCount}</span>
             </button>
           </div>
         </header>
@@ -258,7 +261,7 @@ export function renderShell(currentPath) {
 
   document.getElementById("logout-btn")?.addEventListener("click", async () => {
     await logout();
-    navigate("/login");
+    navigate("/");
   });
 
   appEl.querySelectorAll("[data-link]").forEach((el) => {

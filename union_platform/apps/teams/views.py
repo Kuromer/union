@@ -17,6 +17,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         "list": "team.view",
         "retrieve": "team.view",
         "details": "team.view",
+        "roster": "team.view",
         "assign_member": "user.edit",
         "create": "team.manage",
         "update": "team.manage",
@@ -35,19 +36,47 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             return qs
         return qs.filter(is_active=True)
 
+    @action(detail=True, methods=["get"])
+    def roster(self, request, pk=None):
+        """
+        Safe team roster view (names and roles only; zero personal profile/phone/email/courses).
+        Members may inspect only their own team's roster.
+        """
+        from apps.accounts.serializers import UserMemberSerializer
+
+        team = self.get_object()
+        if request.user.role == User.Role.MEMBER and team.id != request.user.team_id:
+            raise Http404()
+        members_qs = User.objects.platform_users().filter(team=team, is_active=True).select_related("team").order_by("role", "full_name")
+        return Response(
+            {
+                "team": TeamSerializer(team).data,
+                "members": UserMemberSerializer(members_qs, many=True).data,
+            }
+        )
+
     @action(detail=True, methods=["post"], url_path="assign-member")
     def assign_member(self, request, pk=None):
         """
         Assign an existing platform user to this team with a chosen role.
         Completely strips all permissions, groups, HR assignments, and unstarted tasks
         bound to their previous role/team so they hold ONLY the new role's access.
+        - PRESIDENT: executes immediately.
+        - HEAD_HR: submits ChangeRequest for President approval (cannot touch CONSULTANT/PRESIDENT/VICE_PRESIDENT).
+        - CONSULTANT: executes within own team for non-privileged roles.
         """
         from django.db import transaction
         from rest_framework import status
-        from apps.audit.services import log_action
+        from apps.audit.models import ChangeRequest
+        from apps.audit.serializers import ChangeRequestSerializer
+        from apps.audit.services import log_action, submit_change_request
         from apps.tasks.models import TaskAssignment
 
         team = self.get_object()
+        actor = request.user
+        if actor.role not in {User.Role.PRESIDENT, User.Role.HEAD_HR, User.Role.CONSULTANT}:
+            raise PermissionDenied("نقل الأعضاء وتغيير أدوارهم متاح لرئيس الاتحاد أو الاستشاري (داخل تيمه) أو Head HR بموافقة الرئيس.")
+
         user_id = request.data.get("user_id")
         new_role = request.data.get("role")
 
@@ -71,14 +100,44 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        target = User.objects.filter(pk=user_id).select_related("team").first()
+        target = User.objects.platform_users().filter(pk=user_id).select_related("team").first()
         if not target:
             return Response({"code": "NOT_FOUND", "detail": "المستخدم غير موجود."}, status=status.HTTP_404_NOT_FOUND)
-        if target.pk == request.user.pk or target.role == User.Role.PRESIDENT:
+        if target.pk == actor.pk or target.role == User.Role.PRESIDENT:
             return Response(
                 {"code": "VALIDATION_ERROR", "detail": "لا يمكن نقل رئيس الاتحاد أو تغيير صلاحيات حسابك من هنا."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        if actor.role == User.Role.HEAD_HR:
+            if target.role in {User.Role.CONSULTANT, User.Role.VICE_PRESIDENT} or new_role == User.Role.CONSULTANT:
+                raise PermissionDenied("هيد الـ HR لا يمتلك صلاحية على الاستشاريين أو نائب الرئيس.")
+            cr = submit_change_request(
+                actor=actor,
+                action=ChangeRequest.Action.UPDATE,
+                target_model="accounts.User",
+                target_object_id=target.pk,
+                payload={"operation": "assign_team", "team": str(team.id), "role": new_role},
+                base_updated_at=target.updated_at,
+                reason=(request.data.get("reason") or "").strip(),
+            )
+            return Response(
+                {
+                    "pending_approval": True,
+                    "detail": "تم إرسال طلب النقل وتغيير الدور إلى رئيس الاتحاد للموافقة قبل التنفيذ.",
+                    "change_request": ChangeRequestSerializer(cr).data,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        if actor.role == User.Role.CONSULTANT:
+            if team.id != actor.team_id or target.team_id != actor.team_id:
+                raise PermissionDenied("الاستشاري يمتلك صلاحية التعديل داخل تيمه فقط.")
+            if target.role in {User.Role.CONSULTANT, User.Role.VICE_PRESIDENT, User.Role.HEAD_HR} or new_role in {
+                User.Role.CONSULTANT,
+                User.Role.HEAD_HR,
+            }:
+                raise PermissionDenied("غير مسموح بتعديل هذا الدور.")
 
         with transaction.atomic():
             old_role = target.role
@@ -156,7 +215,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             User.Role.HEAD,
             User.Role.VICE,
         }
-        members_qs = User.objects.filter(team=team).order_by("role", "full_name")
+        members_qs = User.objects.platform_users().filter(team=team).order_by("role", "full_name")
         members_data = []
         for m in members_qs:
             open_tasks = TaskAssignment.objects.filter(
@@ -182,6 +241,8 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                         "enrolled_courses": m.enrolled_courses,
                     }
                 )
+            elif user.role == User.Role.HEAD_HR:
+                member_item["phone"] = m.phone
             members_data.append(member_item)
 
         hr_assignment = HRAssignment.objects.filter(

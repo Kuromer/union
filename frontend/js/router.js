@@ -1,6 +1,6 @@
 import { authState, verifyBackendAccess } from "./auth.js";
-import { closeModal, loadingBox } from "./ui.js";
 import { renderShell } from "./layout.js";
+import { closeModal, loadingBox } from "./ui.js";
 
 const routes = [];
 
@@ -21,6 +21,7 @@ export function registerRoute(pattern, handler, options = {}) {
     paramNames,
     handler,
     requiredPermission: options.requiredPermission || "",
+    public: Boolean(options.public),
     publicOnly: Boolean(options.publicOnly),
     standalone: Boolean(options.standalone),
   });
@@ -60,6 +61,11 @@ export async function renderCurrentRoute() {
 
   const { route, params } = matched;
 
+  if (route.public) {
+    await route.handler(appEl, params);
+    return;
+  }
+
   if (route.publicOnly) {
     if (authState.user) {
       navigate(authState.user.must_change_password ? "/change-password" : "/");
@@ -98,15 +104,11 @@ export async function renderCurrentRoute() {
       navigate("/change-password");
       return;
     }
-    if (err.status === 401 || err.code === "ACCOUNT_FROZEN") {
+    if (err.status === 401) {
       navigate("/login");
       return;
     }
-    contentEl.innerHTML = `
-      <div class="card">
-        <div class="alert alert-error">${err.message || "غير مصرح لك بالوصول إلى هذه الصفحة."}</div>
-      </div>
-    `;
+    contentEl.innerHTML = `<div class="alert alert-error">${err.message || "غير مصرح بالوصول لهذه الصفحة."}</div>`;
     return;
   }
 

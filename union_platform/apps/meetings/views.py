@@ -26,9 +26,11 @@ def _scoped_meetings_queryset(user):
             HRAssignment.objects.filter(hr_user=user, is_active=True).values_list("monitored_team_id", flat=True)
         )
         return qs.filter(Q(team_id__in=monitored_ids) | Q(team_id=user.team_id) | Q(type=Meeting.Type.GENERAL)).distinct()
-    if user.role in {User.Role.CONSULTANT, User.Role.HEAD, User.Role.VICE}:
+    if user.role in {User.Role.CONSULTANT, User.Role.HEAD, User.Role.VICE, User.Role.MEMBER}:
         if not user.team_id:
-            return qs.none()
+            return qs.filter(invited=user).distinct() if user.role == User.Role.MEMBER else qs.none()
+        if user.role == User.Role.MEMBER:
+            return qs.filter(Q(team_id=user.team_id) | Q(invited=user) | Q(type=Meeting.Type.GENERAL)).distinct()
         return qs.filter(Q(team_id=user.team_id) | Q(type=Meeting.Type.GENERAL)).distinct()
     return qs.none()
 
@@ -136,6 +138,8 @@ class MeetingMinutesView(APIView):
     def put(self, request, meeting_id):
         # Allow President/Head HR override on FINAL minutes
         meeting = get_object_or_404(_scoped_meetings_queryset(request.user), pk=meeting_id)
+        if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT} and meeting.team_id != request.user.team_id:
+            raise PermissionDenied("يمكنك كتابة وتعديل محاضر اجتماعات تيمك فقط.")
         existing = getattr(meeting, "minutes", None)
         if existing and existing.status == Minutes.Status.FINAL:
             if request.user.role not in {User.Role.PRESIDENT, User.Role.HEAD_HR}:
@@ -170,6 +174,8 @@ class MeetingMinutesFinalizeView(APIView):
         from apps.attendance.models import AttendanceRecord
 
         meeting = get_object_or_404(_scoped_meetings_queryset(request.user), pk=meeting_id)
+        if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT} and meeting.team_id != request.user.team_id:
+            raise PermissionDenied("يمكنك اعتماد محاضر اجتماعات تيمك فقط.")
         minutes = getattr(meeting, "minutes", None)
         if not minutes:
             return Response({"code": "NOT_FOUND", "detail": "لا يوجد محضر لاعتماده."}, status=status.HTTP_404_NOT_FOUND)
@@ -208,6 +214,8 @@ class MeetingMinutesUploadView(APIView):
 
     def post(self, request, meeting_id):
         meeting = get_object_or_404(_scoped_meetings_queryset(request.user), pk=meeting_id)
+        if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT} and meeting.team_id != request.user.team_id:
+            raise PermissionDenied("يمكنك رفع محاضر اجتماعات تيمك فقط.")
         uploaded = request.FILES.get("file")
         if not uploaded:
             return Response(

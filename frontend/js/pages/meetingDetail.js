@@ -2,21 +2,13 @@ import { apiRequest, downloadProtected, fetchProtectedBlob } from "../api.js";
 import { authState, can } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
-import {
-  badge,
-  closeModal,
-  esc,
-  fmtDate,
-  loadingBox,
-  openModal,
-  statusBadge,
-} from "../ui.js";
+import { badge, closeModal, esc, fmtDate, loadingBox, openModal, showToast, statusBadge } from "../ui.js";
 
 export async function renderMeetingDetailPage(container, params) {
   const meetingId = params.id;
   const user = authState.user;
   const canMinutes = can("meeting.minutes");
-  const canAttendance = can("attendance.write");
+  const canAttendance = can("attendance.record");
   const canSeeMinutesFile = ["HR_MONITOR", "HEAD_HR", "PRESIDENT", "VICE_PRESIDENT"].includes(user?.role);
 
   let details = null;
@@ -43,8 +35,13 @@ export async function renderMeetingDetailPage(container, params) {
         () => {}
       );
     } catch (err) {
-      window.alert(err.message);
+      showToast(err.message, "error");
     }
+  }
+
+  function formatField(val) {
+    if (Array.isArray(val)) return val.join("\n");
+    return val || "";
   }
 
   function openMinutesEditModal() {
@@ -55,30 +52,11 @@ export async function renderMeetingDetailPage(container, params) {
       `
         <form id="md-min-form" class="stack-md">
           <div id="md-min-err"></div>
-          <div class="field">
-            <label class="label">جدول الأعمال</label>
-            <textarea class="textarea" name="agenda" rows="3" required>${esc(min?.agenda || "")}</textarea>
-          </div>
-          <div class="field">
-            <label class="label">ملخص المناقشات</label>
-            <textarea class="textarea" name="discussion" rows="4" required>${esc(min?.discussion || "")}</textarea>
-          </div>
-          <div class="field">
-            <label class="label">القرارات المتخذة</label>
-            <textarea class="textarea" name="decisions" rows="3" required>${esc(min?.decisions || "")}</textarea>
-          </div>
-          <div class="field">
-            <label class="label">بنود المتابعة (Action Items)</label>
-            <textarea class="textarea" name="action_items" rows="3">${esc(min?.action_items || "")}</textarea>
-          </div>
-          ${
-            isFinal
-              ? `<div class="field">
-                  <label class="label">سبب التعديل بعد الاعتماد</label>
-                  <input class="input" name="reason" required placeholder="مطلوب للتعديل بعد الاعتماد" />
-                </div>`
-              : ""
-          }
+          <div class="field"><label class="label">جدول الأعمال (بند في كل سطر)</label><textarea class="textarea" name="agenda" rows="3" required>${esc(formatField(min?.agenda))}</textarea></div>
+          <div class="field"><label class="label">ملخص المناقشات</label><textarea class="textarea" name="discussion" rows="4" required>${esc(min?.discussion || "")}</textarea></div>
+          <div class="field"><label class="label">القرارات المتخذة (قرار في كل سطر)</label><textarea class="textarea" name="decisions" rows="3" required>${esc(formatField(min?.decisions))}</textarea></div>
+          <div class="field"><label class="label">بنود المتابعة (بند في كل سطر)</label><textarea class="textarea" name="action_items" rows="3">${esc(formatField(min?.action_items))}</textarea></div>
+          ${isFinal ? `<div class="field"><label class="label">سبب التعديل بعد الاعتماد</label><input class="input" name="reason" required /></div>` : ""}
           <div class="row-end">
             <button type="button" class="btn btn-secondary" id="md-min-cancel">إلغاء</button>
             <button type="submit" class="btn btn-primary">حفظ المحضر</button>
@@ -89,25 +67,26 @@ export async function renderMeetingDetailPage(container, params) {
         slot.querySelector("#md-min-cancel")?.addEventListener("click", closeModal);
         slot.querySelector("#md-min-form")?.addEventListener("submit", async (e) => {
           e.preventDefault();
-          const errEl = slot.querySelector("#md-min-err");
-          errEl.innerHTML = "";
           const fd = new FormData(e.target);
+          const toLines = (s) =>
+            String(s || "")
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter(Boolean);
           const payload = {
-            agenda: String(fd.get("agenda") || ""),
+            agenda: toLines(fd.get("agenda")),
             discussion: String(fd.get("discussion") || ""),
-            decisions: String(fd.get("decisions") || ""),
-            action_items: String(fd.get("action_items") || ""),
+            decisions: toLines(fd.get("decisions")),
+            action_items: toLines(fd.get("action_items")),
           };
           if (isFinal) payload.reason = String(fd.get("reason") || "");
           try {
-            await apiRequest(`/meetings/${meetingId}/minutes`, {
-              method: "PUT",
-              body: JSON.stringify(payload),
-            });
+            await apiRequest(`/meetings/${meetingId}/minutes`, { method: "PUT", body: JSON.stringify(payload) });
             closeModal();
+            showToast("تم حفظ المحضر بنجاح.", "success");
             await load();
           } catch (err) {
-            errEl.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+            slot.querySelector("#md-min-err").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
           }
         });
       }
@@ -120,6 +99,8 @@ export async function renderMeetingDetailPage(container, params) {
     const att = details.attendance || [];
     const summary = details.attendance_summary;
     const invited = m.invited_details || [];
+    const canEditThisMinutes =
+      canMinutes && (["PRESIDENT", "HEAD_HR", "HR_MONITOR"].includes(user?.role) || (["HEAD", "CONSULTANT"].includes(user?.role) && String(m.team) === String(user?.team)));
 
     container.innerHTML = `
       <div class="stack-lg">
@@ -128,35 +109,26 @@ export async function renderMeetingDetailPage(container, params) {
         </div>
 
         <div class="card">
-          <div class="row-between" style="align-items:flex-start;flex-wrap:wrap">
-            <div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-                <h1 class="page-title">${esc(m.title)}</h1>
-                ${statusBadge(m.status)}
-                ${m.team_code ? badge(esc(m.team_code), "cyan") : badge("اجتماع اتحاد", "violet")}
-              </div>
-              <div style="display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;font-size:13.5px;color:var(--text-muted)">
-                <span>التاريخ: <strong style="color:var(--text-main)">${esc(fmtDate(m.date))}</strong></span>
-                <span>الوقت: <strong style="color:var(--text-main)">${esc((m.start_time || "").slice(0, 5))}${m.end_time ? ` - ${esc(m.end_time.slice(0, 5))}` : ""}</strong></span>
-                <span>المكان: <strong style="color:var(--text-main)">${esc(m.location)}</strong></span>
-                ${m.event_title ? `<span>الفعالية: <strong style="color:var(--text-main)">${esc(m.event_title)}</strong></span>` : ""}
-              </div>
-            </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <h1 class="page-title">${esc(m.title)}</h1>
+            ${statusBadge(m.status)}
+            ${m.team_code ? badge(esc(m.team_code), "cyan") : badge("اجتماع اتحاد", "violet")}
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;font-size:13.5px;color:var(--text-muted)">
+            <span>التاريخ: <strong style="color:var(--text-main)">${esc(fmtDate(m.date))}</strong></span>
+            <span>الوقت: <strong style="color:var(--text-main)">${esc((m.start_time || "").slice(0, 5))}${m.end_time ? ` - ${esc(m.end_time.slice(0, 5))}` : ""}</strong></span>
+            <span>المكان: <strong style="color:var(--text-main)">${esc(m.location || "—")}</strong></span>
+            ${m.event_title ? `<span>الفعالية: <strong style="color:var(--text-main)">${esc(m.event_title)}</strong></span>` : ""}
           </div>
         </div>
 
         ${
           details.can_view_attendance
-            ? `
-              <div class="card">
+            ? `<div class="card">
                 <div class="card-header">
                   <div>
                     <h2 class="card-title">الحضور والأعذار</h2>
-                    ${
-                      summary
-                        ? `<div class="page-subtitle">حاضر: ${summary.present} · غياب بعذر: ${summary.absent_excused} · بدون عذر: ${summary.absent_unexcused} · النسبة: ${summary.attendance_rate}%</div>`
-                        : ""
-                    }
+                    ${summary ? `<div class="page-subtitle">حاضر: ${summary.present} · غياب بعذر: ${summary.absent_excused} · بدون عذر: ${summary.absent_unexcused} · النسبة: ${summary.attendance_rate}%</div>` : ""}
                   </div>
                   ${canAttendance && invited.length ? `<button type="button" class="btn btn-primary btn-sm" id="md-save-att">حفظ كشف الحضور</button>` : ""}
                 </div>
@@ -165,9 +137,7 @@ export async function renderMeetingDetailPage(container, params) {
                     ? `<div style="color:var(--text-muted);font-size:13.5px">لا توجد قائمة مدعوين مسجلة لهذا الاجتماع.</div>`
                     : `<div class="table-wrap">
                         <table class="table">
-                          <thead>
-                            <tr><th>العضو</th><th>الحالة</th><th>العذر / الملاحظات</th></tr>
-                          </thead>
+                          <thead><tr><th>العضو</th><th>الحالة</th><th>العذر / الملاحظات</th></tr></thead>
                           <tbody>
                             ${(att.length
                               ? att.map((r) => ({ user: r.user, name: r.user_name, status: r.status, excuse: r.excuse_reason || "" }))
@@ -203,8 +173,7 @@ export async function renderMeetingDetailPage(container, params) {
                         </table>
                       </div>`
                 }
-              </div>
-            `
+              </div>`
             : ""
         }
 
@@ -215,31 +184,19 @@ export async function renderMeetingDetailPage(container, params) {
               ${min?.written_by_name ? `<div class="page-subtitle">حرّره: ${esc(min.written_by_name)}</div>` : ""}
             </div>
             <div class="row" style="gap:8px;flex-wrap:wrap">
-              ${
-                canMinutes
-                  ? `<button type="button" class="btn btn-secondary btn-sm" id="md-edit-min">${icon("edit", 14)} ${min ? "تعديل المحضر" : "كتابة المحضر"}</button>`
-                  : ""
-              }
-              ${
-                canMinutes && min && min.status !== "FINAL"
-                  ? `<button type="button" class="btn btn-primary btn-sm" id="md-finalize-min">اعتماد المحضر</button>`
-                  : ""
-              }
-              ${
-                min
-                  ? `<button type="button" class="btn btn-ghost btn-sm" id="md-dl-pdf">${icon("download", 14)} تصدير PDF</button>`
-                  : ""
-              }
+              ${canEditThisMinutes ? `<button type="button" class="btn btn-secondary btn-sm" id="md-edit-min">${icon("edit", 14)} ${min ? "تعديل المحضر" : "كتابة المحضر"}</button>` : ""}
+              ${canEditThisMinutes && min && min.status !== "FINAL" ? `<button type="button" class="btn btn-primary btn-sm" id="md-finalize-min">اعتماد المحضر</button>` : ""}
+              ${min ? `<button type="button" class="btn btn-ghost btn-sm" id="md-dl-pdf">${icon("download", 14)} تصدير PDF</button>` : ""}
             </div>
           </div>
 
           ${
             min
               ? `<div class="stack-md">
-                  <div><strong style="color:var(--brand-violet)">جدول الأعمال:</strong><p style="margin:4px 0 0;white-space:pre-line">${esc(min.agenda)}</p></div>
-                  <div><strong style="color:var(--brand-violet)">المناقشات:</strong><p style="margin:4px 0 0;white-space:pre-line">${esc(min.discussion)}</p></div>
-                  <div><strong style="color:var(--brand-violet)">القرارات:</strong><p style="margin:4px 0 0;white-space:pre-line">${esc(min.decisions)}</p></div>
-                  ${min.action_items ? `<div><strong style="color:var(--brand-violet)">بنود المتابعة:</strong><p style="margin:4px 0 0;white-space:pre-line">${esc(min.action_items)}</p></div>` : ""}
+                  <div><strong style="color:var(--brand)">جدول الأعمال:</strong><p style="margin:4px 0 0;white-space:pre-line">${esc(formatField(min.agenda))}</p></div>
+                  <div><strong style="color:var(--brand)">المناقشات:</strong><p style="margin:4px 0 0;white-space:pre-line">${esc(min.discussion)}</p></div>
+                  <div><strong style="color:var(--brand)">القرارات:</strong><p style="margin:4px 0 0;white-space:pre-line">${esc(formatField(min.decisions))}</p></div>
+                  ${formatField(min.action_items) ? `<div><strong style="color:var(--brand)">بنود المتابعة:</strong><p style="margin:4px 0 0;white-space:pre-line">${esc(formatField(min.action_items))}</p></div>` : ""}
                 </div>`
               : `<div style="color:var(--text-muted);font-size:13.5px">لم يُكتب محضر نصي لهذا الاجتماع بعد.</div>`
           }
@@ -260,7 +217,7 @@ export async function renderMeetingDetailPage(container, params) {
                           : ""
                       }
                       ${
-                        canMinutes
+                        canEditThisMinutes
                           ? `<label class="btn btn-primary btn-sm" style="cursor:pointer">
                               ${icon("upload", 14)} رفع ملف المحضر
                               <input type="file" id="md-upload-file" hidden accept=".pdf,.png,.jpg,.jpeg,.webp" />
@@ -282,9 +239,10 @@ export async function renderMeetingDetailPage(container, params) {
     container.querySelector("#md-finalize-min")?.addEventListener("click", async () => {
       try {
         await apiRequest(`/meetings/${meetingId}/minutes/finalize`, { method: "POST" });
+        showToast("تم اعتماد المحضر.", "success");
         await load();
       } catch (err) {
-        window.alert(err.message);
+        showToast(err.message, "error");
       }
     });
 
@@ -292,7 +250,7 @@ export async function renderMeetingDetailPage(container, params) {
       try {
         await downloadProtected(`/meetings/${meetingId}/minutes/pdf`, `minutes-${meetingId}.pdf`);
       } catch (err) {
-        window.alert(err.message);
+        showToast(err.message, "error");
       }
     });
 
@@ -301,7 +259,7 @@ export async function renderMeetingDetailPage(container, params) {
       try {
         await downloadProtected(`/meetings/${meetingId}/minutes/file?download=1`, min?.file_name || "minutes");
       } catch (err) {
-        window.alert(err.message);
+        showToast(err.message, "error");
       }
     });
 
@@ -312,9 +270,10 @@ export async function renderMeetingDetailPage(container, params) {
       fd.append("file", file);
       try {
         await apiRequest(`/meetings/${meetingId}/minutes/upload`, { method: "POST", body: fd });
+        showToast("تم رفع ملف المحضر بنجاح.", "success");
         await load();
       } catch (err) {
-        window.alert(err.message);
+        showToast(err.message, "error");
       }
     });
 
@@ -328,13 +287,11 @@ export async function renderMeetingDetailPage(container, params) {
         });
       });
       try {
-        await apiRequest(`/meetings/${meetingId}/attendance/bulk`, {
-          method: "POST",
-          body: JSON.stringify({ records }),
-        });
+        await apiRequest(`/meetings/${meetingId}/attendance/bulk`, { method: "POST", body: JSON.stringify({ records }) });
+        showToast("تم حفظ كشف الحضور بنجاح.", "success");
         await load();
       } catch (err) {
-        window.alert(err.message);
+        showToast(err.message, "error");
       }
     });
   }

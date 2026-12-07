@@ -1,16 +1,18 @@
-import { apiRequest } from "../api.js";
+import { apiRequest, downloadProtected } from "../api.js";
 import { authState, can } from "../auth.js";
 import { icon } from "../icons.js";
-import { badge, closeModal, emptyState, esc, loadingBox, openModal } from "../ui.js";
+import { badge, closeModal, emptyState, esc, fmtDateTime, loadingBox, openModal, showToast } from "../ui.js";
 
 export async function renderScoringPage(container) {
   const user = authState.user;
-  const isPresident = user?.role === "PRESIDENT";
+  const canEditBoth = user?.role === "PRESIDENT" || user?.role === "HEAD_HR";
   const canTotal = can("score.total.view");
   const canHeadView = can("score.head.view") || can("score.head.write");
   const canHrView = can("score.hr.view") || can("score.hr.write");
+  const canReportsView = can("score.hr_report.view");
+  const canReportsManage = can("score.hr_report.manage");
 
-  let activeTab = canTotal ? "leaderboard" : canHeadView ? "head" : "hr";
+  let activeTab = canTotal ? "leaderboard" : canHeadView ? "head" : canHrView ? "hr" : "reports";
   let periods = [];
   let selectedPeriod = "";
   let teams = [];
@@ -23,6 +25,7 @@ export async function renderScoringPage(container) {
   let hrScores = [];
   let headTaskTotals = {};
   let hrTaskTotals = {};
+  let reports = [];
 
   container.innerHTML = loadingBox();
 
@@ -57,27 +60,38 @@ export async function renderScoringPage(container) {
         })
       );
     }
-    if (canHeadView && (activeTab === "head" || activeTab === "leaderboard")) {
+    if (canHeadView && (activeTab === "head" || (activeTab === "leaderboard" && canEditBoth))) {
       tasks.push(
         apiRequest(`/scoring/head/scores/?${pQuery}${tQuery}`).then((r) => {
           headScores = r.results || [];
         }),
-        apiRequest(`/scoring/head/scores/task-totals?${pQuery}`).then((r) => {
-          headTaskTotals = r.totals || {};
-        }).catch(() => {
-          headTaskTotals = {};
-        })
+        apiRequest(`/scoring/head/scores/task-totals?${pQuery}`)
+          .then((r) => {
+            headTaskTotals = r || {};
+          })
+          .catch(() => {
+            headTaskTotals = {};
+          })
       );
     }
-    if (canHrView && (activeTab === "hr" || activeTab === "leaderboard")) {
+    if (canHrView && (activeTab === "hr" || (activeTab === "leaderboard" && canEditBoth))) {
       tasks.push(
         apiRequest(`/scoring/hr/scores/?${pQuery}${tQuery}`).then((r) => {
           hrScores = r.results || [];
         }),
-        apiRequest(`/scoring/hr/scores/task-totals?${pQuery}`).then((r) => {
-          hrTaskTotals = r.totals || {};
-        }).catch(() => {
-          hrTaskTotals = {};
+        apiRequest(`/scoring/hr/scores/task-totals?${pQuery}`)
+          .then((r) => {
+            hrTaskTotals = r || {};
+          })
+          .catch(() => {
+            hrTaskTotals = {};
+          })
+      );
+    }
+    if (canReportsView && activeTab === "reports") {
+      tasks.push(
+        apiRequest(`/scoring/hr/reports/?${pQuery}`).then((r) => {
+          reports = r.results || [];
         })
       );
     }
@@ -91,9 +105,7 @@ export async function renderScoringPage(container) {
     const isEdit = Boolean(existing);
     const existingByCrit = new Map((existing?.score_items || []).map((i) => [String(i.criterion), i.points]));
     const eligible = users.filter((u) => {
-      if (kind === "HEAD" && !isPresident) {
-        return String(u.team) === String(user?.team);
-      }
+      if (kind === "HEAD" && !canEditBoth) return String(u.team) === String(user?.team);
       return true;
     });
 
@@ -107,10 +119,7 @@ export async function renderScoringPage(container) {
             <select class="select" name="member" ${isEdit ? "disabled" : ""} required>
               ${eligible
                 .map(
-                  (u) =>
-                    `<option value="${esc(u.id)}" ${
-                      String(u.id) === String(existing?.member || prefillMemberId) ? "selected" : ""
-                    }>${esc(u.full_name)} ${u.team_code ? `(${esc(u.team_code)})` : ""}</option>`
+                  (u) => `<option value="${esc(u.id)}" ${String(u.id) === String(existing?.member || prefillMemberId) ? "selected" : ""}>${esc(u.full_name)} ${u.team_code ? `(${esc(u.team_code)})` : ""}</option>`
                 )
                 .join("")}
             </select>
@@ -131,10 +140,7 @@ export async function renderScoringPage(container) {
                     .join("")}
                 </div>`
           }
-          <div class="field">
-            <label class="label">ملاحظات</label>
-            <textarea class="textarea" name="note" rows="2">${esc(existing?.note || "")}</textarea>
-          </div>
+          <div class="field"><label class="label">ملاحظات</label><textarea class="textarea" name="note" rows="2">${esc(existing?.note || "")}</textarea></div>
           <div class="row-end">
             <button type="button" class="btn btn-secondary" id="sc-modal-cancel">إلغاء</button>
             <button type="submit" class="btn btn-primary" ${!crits.length ? "disabled" : ""}>حفظ التقييم</button>
@@ -166,9 +172,48 @@ export async function renderScoringPage(container) {
               await apiRequest(base, { method: "POST", body: JSON.stringify(payload) });
             }
             closeModal();
+            showToast("تم حفظ التقييم مباشرة.", "success");
             await loadData();
           } catch (err) {
             errEl.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+          }
+        });
+      }
+    );
+  }
+
+  function openReportUploadModal() {
+    openModal(
+      "رفع التقرير الشهري لحالة تيم الـ HR وأداء أعضائه",
+      `
+        <form id="hr-rep-form" class="stack-md">
+          <div id="hr-rep-err"></div>
+          <div class="field">
+            <label class="label">فترة التقييم (الشهر)</label>
+            <select class="select" name="period">
+              ${periods.map((p) => `<option value="${esc(p.id)}" ${String(p.id) === String(selectedPeriod) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field"><label class="label">عنوان التقرير</label><input class="input" name="title" required placeholder="مثال: تقرير أداء تيم HR لشهر ديسمبر" /></div>
+          <div class="field"><label class="label">ملف التقرير (PDF / DOCX / صورة / CSV)</label><input class="input" type="file" name="file" required /></div>
+          <div class="field"><label class="label">ملاحظات إضافية</label><textarea class="textarea" name="notes" rows="2"></textarea></div>
+          <div class="row-end">
+            <button type="button" class="btn btn-secondary" id="hr-rep-cancel">إلغاء</button>
+            <button type="submit" class="btn btn-primary">${icon("upload", 15)} رفع التقرير</button>
+          </div>
+        </form>
+      `,
+      (slot) => {
+        slot.querySelector("#hr-rep-cancel")?.addEventListener("click", closeModal);
+        slot.querySelector("#hr-rep-form")?.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          try {
+            await apiRequest("/scoring/hr/reports/", { method: "POST", body: new FormData(e.target) });
+            closeModal();
+            showToast("تم رفع التقرير الشهري للـ HR بنجاح.", "success");
+            await loadData();
+          } catch (err) {
+            slot.querySelector("#hr-rep-err").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
           }
         });
       }
@@ -180,10 +225,10 @@ export async function renderScoringPage(container) {
       <div class="stack-lg">
         <div class="page-header">
           <div class="page-title-wrap">
-            <div class="page-icon" style="background:rgba(91,70,196,0.12);color:var(--brand-violet)">${icon("award", 20)}</div>
+            <div class="page-icon">${icon("award", 20)}</div>
             <div>
-              <h1 class="page-title">نظام السكور والتقييمات</h1>
-              <div class="page-subtitle">التقييم الشهري التلقائي حسب التقويم الزمني الفعلي (مع دمج درجات المهام، واستبعاد الاستشاريين)</div>
+              <h1 class="page-title">نظام السكور والتقييمات الشهرية</h1>
+              <div class="page-subtitle">التقييم الشهري التلقائي حسب التقويم الزمني (باستثناء الاستشاريين) + التقارير الشهرية للـ HR</div>
             </div>
           </div>
         </div>
@@ -194,26 +239,17 @@ export async function renderScoringPage(container) {
               ${canTotal ? `<button type="button" class="tab ${activeTab === "leaderboard" ? "active" : ""}" data-tab="leaderboard">السكور النهائي والترتيب</button>` : ""}
               ${canHeadView ? `<button type="button" class="tab ${activeTab === "head" ? "active" : ""}" data-tab="head">تقييمات الهيد</button>` : ""}
               ${canHrView ? `<button type="button" class="tab ${activeTab === "hr" ? "active" : ""}" data-tab="hr">تقييمات الـ HR</button>` : ""}
+              ${canReportsView ? `<button type="button" class="tab ${activeTab === "reports" ? "active" : ""}" data-tab="reports">التقارير الشهرية للـ HR</button>` : ""}
             </div>
             <div class="row" style="gap:10px;flex-wrap:wrap">
               <select class="select" id="sc-period-sel" style="min-width:170px">
-                ${periods
-                  .map(
-                    (p) =>
-                      `<option value="${esc(p.id)}" ${String(p.id) === String(selectedPeriod) ? "selected" : ""}>${esc(p.name)} (${p.status === "OPEN" ? "مفتوحة" : "مغلقة"})</option>`
-                  )
-                  .join("")}
+                ${periods.map((p) => `<option value="${esc(p.id)}" ${String(p.id) === String(selectedPeriod) ? "selected" : ""}>${esc(p.name)} (${p.status === "OPEN" ? "مفتوحة" : "مغلقة"})</option>`).join("")}
               </select>
               ${
-                teams.length > 1
+                activeTab !== "reports" && teams.length > 1 && ["PRESIDENT", "VICE_PRESIDENT", "HEAD_HR", "HR_MONITOR"].includes(user?.role)
                   ? `<select class="select" id="sc-team-sel" style="min-width:170px">
                       <option value="">كل التيمات</option>
-                      ${teams
-                        .map(
-                          (t) =>
-                            `<option value="${esc(t.id)}" ${String(t.id) === String(selectedTeam) ? "selected" : ""}>${esc(t.name)} (${esc(t.code)})</option>`
-                        )
-                        .join("")}
+                      ${teams.map((t) => `<option value="${esc(t.id)}" ${String(t.id) === String(selectedTeam) ? "selected" : ""}>${esc(t.name)} (${esc(t.code)})</option>`).join("")}
                     </select>`
                   : ""
               }
@@ -226,23 +262,17 @@ export async function renderScoringPage(container) {
             ? `<div class="card">
                 <div class="card-header">
                   <h2 class="card-title">جدول السكور النهائي</h2>
-                  ${isPresident ? `<span style="font-size:12.5px;color:var(--text-muted)">يمتلك رئيس الاتحاد صلاحية تعديل تقييم الهيد أو الـ HR لأي عضو</span>` : ""}
+                  ${canEditBoth ? `<span style="font-size:12.5px;color:var(--text-muted)">يحق لرئيس الاتحاد وHead HR تعديل درجات الهيد والـ HR مباشرة</span>` : ""}
                 </div>
                 ${
                   !leaderboardRows.length
-                    ? emptyState("لا توجد تقييمات مسجلة في هذه الفترة", "ابدأ بإدخال التقييمات من علامات التبويب أو من صفحات المهام", icon("award", 22))
+                    ? emptyState("لا توجد تقييمات مسجلة في هذه الفترة", "", icon("award", 22))
                     : `<div class="table-wrap">
                         <table class="table">
                           <thead>
                             <tr>
-                              <th>#</th>
-                              <th>العضو</th>
-                              <th>التيم</th>
-                              <th>تقييم الهيد (أساسي + مهام)</th>
-                              <th>تقييم الـ HR (أساسي + مهام)</th>
-                              <th>السكور النهائي</th>
-                              <th>اكتمال التقييم</th>
-                              ${isPresident ? `<th>تعديل الرئيس</th>` : ""}
+                              <th>#</th><th>العضو</th><th>التيم</th><th>تقييم الهيد (أساسي + مهام)</th><th>تقييم الـ HR (أساسي + مهام)</th><th>السكور النهائي</th><th>الحالة</th>
+                              ${canEditBoth ? `<th>تعديل مباشر</th>` : ""}
                             </tr>
                           </thead>
                           <tbody>
@@ -255,18 +285,12 @@ export async function renderScoringPage(container) {
                                     <td><strong>#${esc(r.rank)}</strong></td>
                                     <td><strong>${esc(r.member_name)}</strong></td>
                                     <td>${badge(esc(r.team_code || "—"), "cyan")}</td>
-                                    <td>
-                                      <strong>${esc((Number(r.head_score || 0) + Number(r.head_task_score || 0)).toFixed(1))}</strong>
-                                      <span style="font-size:11.5px;color:var(--text-muted)">(${esc(r.head_score)} + ${esc(r.head_task_score || 0)})</span>
-                                    </td>
-                                    <td>
-                                      <strong>${esc((Number(r.hr_score || 0) + Number(r.hr_task_score || 0)).toFixed(1))}</strong>
-                                      <span style="font-size:11.5px;color:var(--text-muted)">(${esc(r.hr_score)} + ${esc(r.hr_task_score || 0)})</span>
-                                    </td>
-                                    <td><strong style="color:var(--brand-violet);font-size:16px">${esc(r.total_score)}</strong></td>
-                                    <td>${r.is_complete ? badge("مكتمل", "cyan") : badge("جزئي", "amber")}</td>
+                                    <td><strong>${esc((Number(r.head_score || 0) + Number(r.head_task_score || 0)).toFixed(1))}</strong> <span style="font-size:11.5px;color:var(--text-muted)">(${esc(r.head_direct_score ?? 0)} + ${esc(r.head_task_score || 0)})</span></td>
+                                    <td><strong>${esc((Number(r.hr_score || 0) + Number(r.hr_task_score || 0)).toFixed(1))}</strong> <span style="font-size:11.5px;color:var(--text-muted)">(${esc(r.hr_direct_score ?? 0)} + ${esc(r.hr_task_score || 0)})</span></td>
+                                    <td><strong style="color:var(--brand);font-size:16px">${esc(r.total_score)}</strong></td>
+                                    <td>${r.is_complete ? badge("مكتمل", "emerald") : badge("جزئي", "amber")}</td>
                                     ${
-                                      isPresident
+                                      canEditBoth
                                         ? `<td class="row" style="gap:6px">
                                             <button type="button" class="btn btn-ghost btn-sm pres-edit-head" data-member="${esc(r.member_id)}" data-score-id="${esc(hMatch?.id || "")}">هيد</button>
                                             <button type="button" class="btn btn-ghost btn-sm pres-edit-hr" data-member="${esc(r.member_id)}" data-score-id="${esc(hrMatch?.id || "")}">HR</button>
@@ -309,16 +333,8 @@ export async function renderScoringPage(container) {
                                   <td>${esc(headTaskTotals[String(s.member)] ?? 0)}</td>
                                   <td>${badge(s.status === "SUBMITTED" ? "معتمد" : "مسودة", s.status === "SUBMITTED" ? "violet" : "amber")}</td>
                                   <td class="row" style="gap:6px">
-                                    ${
-                                      can("score.head.write") && (s.status !== "SUBMITTED" || isPresident)
-                                        ? `<button type="button" class="btn btn-ghost btn-sm edit-head-btn" data-id="${esc(s.id)}">${icon("edit", 14)}</button>`
-                                        : ""
-                                    }
-                                    ${
-                                      can("score.head.write") && s.status !== "SUBMITTED"
-                                        ? `<button type="button" class="btn btn-secondary btn-sm submit-head-btn" data-id="${esc(s.id)}">إرسال نهائي</button>`
-                                        : ""
-                                    }
+                                    ${can("score.head.write") && (s.status !== "SUBMITTED" || canEditBoth) ? `<button type="button" class="btn btn-ghost btn-sm edit-head-btn" data-id="${esc(s.id)}">${icon("edit", 14)}</button>` : ""}
+                                    ${can("score.head.write") && s.status !== "SUBMITTED" ? `<button type="button" class="btn btn-secondary btn-sm submit-head-btn" data-id="${esc(s.id)}">إرسال نهائي</button>` : ""}
                                   </td>
                                 </tr>
                               `
@@ -344,7 +360,7 @@ export async function renderScoringPage(container) {
                     ? emptyState("لا توجد تقييمات HR مسجلة", "", icon("award", 22))
                     : `<div class="table-wrap">
                         <table class="table">
-                          <thead><tr><th>العضو</th><th>التيم</th><th>التقييم الأساسي</th><th>نقاط المهام</th><th>المراقب</th><th></th></tr></thead>
+                          <thead><tr><th>العضو</th><th>التيم</th><th>التقييم الأساسي</th><th>نقاط المهام</th><th>المقيّم</th><th></th></tr></thead>
                           <tbody>
                             ${hrScores
                               .map(
@@ -355,19 +371,55 @@ export async function renderScoringPage(container) {
                                   <td><strong>${esc(s.total)}</strong></td>
                                   <td>${esc(hrTaskTotals[String(s.member)] ?? 0)}</td>
                                   <td>${esc(s.monitor_name || "—")}</td>
-                                  <td>
-                                    ${
-                                      can("score.hr.write")
-                                        ? `<button type="button" class="btn btn-ghost btn-sm edit-hr-btn" data-id="${esc(s.id)}">${icon("edit", 14)}</button>`
-                                        : ""
-                                    }
-                                  </td>
+                                  <td>${can("score.hr.write") ? `<button type="button" class="btn btn-ghost btn-sm edit-hr-btn" data-id="${esc(s.id)}">${icon("edit", 14)}</button>` : ""}</td>
                                 </tr>
                               `
                               )
                               .join("")}
                           </tbody>
                         </table>
+                      </div>`
+                }
+              </div>`
+            : ""
+        }
+
+        ${
+          activeTab === "reports"
+            ? `<div class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">التقارير الشهرية لحالة تيم الـ HR وأداء الأعضاء</h2>
+                    <div class="page-subtitle">يرفعها Head HR ويطلع عليها الرئيس ونائب الرئيس وHead HR</div>
+                  </div>
+                  ${canReportsManage ? `<button type="button" class="btn btn-primary btn-sm" id="btn-upload-hr-report">${icon("upload", 15)} رفع تقرير شهري</button>` : ""}
+                </div>
+                ${
+                  !reports.length
+                    ? emptyState("لا توجد تقارير شهرية مرفوعة لهذه الفترة", "", icon("fileText", 22))
+                    : `<div class="stack-sm">
+                        ${reports
+                          .map(
+                            (rep) => `
+                            <div class="row-between" style="padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);flex-wrap:wrap;gap:10px">
+                              <div>
+                                <div class="row" style="gap:8px;flex-wrap:wrap">
+                                  <strong>${esc(rep.title)}</strong>
+                                  ${badge(esc(rep.period_name), "violet")}
+                                </div>
+                                <div style="font-size:12.5px;color:var(--text-muted);margin-top:4px">
+                                  الملف: <strong>${esc(rep.original_name || "report")}</strong> · رفع بواسطة: ${esc(rep.uploaded_by_name)} · ${esc(fmtDateTime(rep.created_at))}
+                                </div>
+                                ${rep.notes ? `<div style="font-size:13px;color:var(--text-secondary);margin-top:4px">${esc(rep.notes)}</div>` : ""}
+                              </div>
+                              <div class="row" style="gap:6px">
+                                <button type="button" class="btn btn-secondary btn-sm btn-dl-rep" data-id="${esc(rep.id)}" data-name="${esc(rep.original_name || "hr_report")}">${icon("download", 14)} تحميل التقرير</button>
+                                ${canReportsManage ? `<button type="button" class="btn btn-ghost btn-sm btn-del-rep" data-id="${esc(rep.id)}">${icon("trash", 14, "var(--tone-rose)")}</button>` : ""}
+                              </div>
+                            </div>
+                          `
+                          )
+                          .join("")}
                       </div>`
                 }
               </div>`
@@ -393,6 +445,7 @@ export async function renderScoringPage(container) {
 
     container.querySelector("#btn-add-head")?.addEventListener("click", () => openScoreModal("HEAD"));
     container.querySelector("#btn-add-hr")?.addEventListener("click", () => openScoreModal("HR"));
+    container.querySelector("#btn-upload-hr-report")?.addEventListener("click", openReportUploadModal);
 
     container.querySelectorAll(".edit-head-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -406,7 +459,6 @@ export async function renderScoringPage(container) {
         if (s) openScoreModal("HR", s);
       });
     });
-
     container.querySelectorAll(".pres-edit-head").forEach((btn) => {
       btn.addEventListener("click", () => {
         const existing = headScores.find((x) => String(x.id) === String(btn.dataset.scoreId)) || null;
@@ -419,15 +471,36 @@ export async function renderScoringPage(container) {
         openScoreModal("HR", existing, btn.dataset.member);
       });
     });
-
     container.querySelectorAll(".submit-head-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         if (!window.confirm("إرسال التقييم نهائياً؟")) return;
         try {
           await apiRequest(`/scoring/head/scores/${btn.dataset.id}/submit/`, { method: "POST" });
+          showToast("تم اعتماد تقييم الهيد.", "success");
           await loadData();
         } catch (err) {
-          window.alert(err.message);
+          showToast(err.message, "error");
+        }
+      });
+    });
+    container.querySelectorAll(".btn-dl-rep").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await downloadProtected(`/scoring/hr/reports/${btn.dataset.id}/download`, btn.dataset.name);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+    container.querySelectorAll(".btn-del-rep").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!window.confirm("حذف هذا التقرير؟")) return;
+        try {
+          await apiRequest(`/scoring/hr/reports/${btn.dataset.id}/`, { method: "DELETE" });
+          showToast("تم حذف التقرير.", "success");
+          await loadData();
+        } catch (err) {
+          showToast(err.message, "error");
         }
       });
     });

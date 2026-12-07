@@ -66,6 +66,9 @@ class MeetingSerializer(serializers.ModelSerializer):
             )
             if team.id not in monitored_ids:
                 raise serializers.ValidationError({"team": "يمكنك إنشاء اجتماعات للتيم الذي تراقبه فقط."})
+        elif actor.role in {User.Role.HEAD, User.Role.CONSULTANT}:
+            if m_type != Meeting.Type.TEAM or not team or team.id != actor.team_id:
+                raise serializers.ValidationError({"team": "يمكنك إنشاء أو تعديل اجتماعات تيمك فقط."})
         return attrs
 
     def create(self, validated_data):
@@ -74,7 +77,7 @@ class MeetingSerializer(serializers.ModelSerializer):
         if invited:
             meeting.invited.set(invited)
         elif meeting.type == Meeting.Type.TEAM and meeting.team_id:
-            team_members = User.objects.filter(team_id=meeting.team_id, is_active=True)
+            team_members = User.objects.platform_users().filter(team_id=meeting.team_id, is_active=True)
             meeting.invited.set(team_members)
         return meeting
 

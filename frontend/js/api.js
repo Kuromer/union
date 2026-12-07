@@ -1,92 +1,124 @@
 const API_BASE = "/api/v1";
+const ACCESS_KEY = "union_access";
+const REFRESH_KEY = "union_refresh";
 
 export function getTokens() {
   return {
-    access: localStorage.getItem("union_access"),
-    refresh: localStorage.getItem("union_refresh"),
+    access: localStorage.getItem(ACCESS_KEY),
+    refresh: localStorage.getItem(REFRESH_KEY),
   };
 }
 
 export function setTokens(access, refresh) {
-  localStorage.setItem("union_access", access);
-  localStorage.setItem("union_refresh", refresh);
+  if (access) localStorage.setItem(ACCESS_KEY, access);
+  if (refresh) localStorage.setItem(REFRESH_KEY, refresh);
 }
 
 export function clearTokens() {
-  localStorage.removeItem("union_access");
-  localStorage.removeItem("union_refresh");
+  localStorage.removeItem(ACCESS_KEY);
+  localStorage.removeItem(REFRESH_KEY);
 }
+
+let refreshPromise = null;
 
 async function tryRefreshToken() {
+  if (refreshPromise) return refreshPromise;
   const { refresh } = getTokens();
   if (!refresh) return null;
-  const resp = await fetch(`${API_BASE}/auth/refresh`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh }),
-  });
-  if (!resp.ok) {
-    clearTokens();
-    return null;
-  }
-  const data = await resp.json();
-  setTokens(data.access, data.refresh || refresh);
-  return data.access;
+
+  refreshPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh }),
+      });
+      if (!res.ok) {
+        clearTokens();
+        return null;
+      }
+      const data = await res.json();
+      setTokens(data.access, data.refresh || refresh);
+      return data.access;
+    } catch {
+      clearTokens();
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
 }
 
-export async function apiRequest(path, options = {}) {
+function extractErrorMessage(data, fallbackStatus) {
+  if (!data) return `خطأ في الخادم (${fallbackStatus})`;
+  if (typeof data === "string") return data;
+  if (data.detail) return typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+  const firstKey = Object.keys(data).find((k) => k !== "code");
+  if (firstKey) {
+    const v = data[firstKey];
+    if (Array.isArray(v)) return `${firstKey}: ${v[0]}`;
+    if (typeof v === "string") return v;
+  }
+  return `حدث خطأ غير متوقع (${fallbackStatus})`;
+}
+
+export async function apiRequest(path, options = {}, retryOn401 = true) {
   const { access } = getTokens();
-  const headers = new Headers(options.headers || {});
-  if (!options.isFormData && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  if (access) {
-    headers.set("Authorization", `Bearer ${access}`);
-  }
+  const isFormData = options.body instanceof FormData;
+  const headers = {
+    ...(isFormData ? {} : { "Content-Type": "application/json" }),
+    ...(options.headers || {}),
+  };
+  if (access) headers.Authorization = `Bearer ${access}`;
 
-  let resp = await fetch(`${API_BASE}${path}`, { ...options, headers });
-  if (resp.status === 401 && access) {
-    const newAccess = await tryRefreshToken();
-    if (newAccess) {
-      headers.set("Authorization", `Bearer ${newAccess}`);
-      resp = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+
+  if (res.status === 401 && retryOn401) {
+    const nextToken = await tryRefreshToken();
+    if (nextToken) {
+      return apiRequest(path, options, false);
     }
   }
 
-  if (resp.status === 204) return null;
+  if (res.status === 204) return null;
 
-  const contentType = resp.headers.get("content-type") || "";
-  if (contentType.includes("application/json")) {
-    const data = await resp.json();
-    if (!resp.ok) {
-      const err = new Error(data.detail || "حدث خطأ في الاتصال بالخادم.");
-      err.code = data.code;
-      err.status = resp.status;
-      err.data = data;
-      throw err;
-    }
-    return data;
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
   }
 
-  if (!resp.ok) {
-    const err = new Error("تعذر إتمام الطلب.");
-    err.status = resp.status;
+  if (!res.ok) {
+    const err = new Error(extractErrorMessage(data, res.status));
+    err.status = res.status;
+    err.code = data?.code || "";
+    err.data = data;
     throw err;
   }
-  return resp;
+  return data;
 }
 
 export async function fetchProtectedBlob(path) {
   const { access } = getTokens();
-  const resp = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${API_BASE}${path}`, {
     headers: access ? { Authorization: `Bearer ${access}` } : {},
   });
-  if (!resp.ok) throw new Error("تعذر تحميل الملف أو غير مصرح بالوصول.");
-  return resp.blob();
+  if (!res.ok) {
+    const err = new Error(`تعذر تحميل الملف (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return {
+    blob: await res.blob(),
+    contentType: res.headers.get("Content-Type") || "application/octet-stream",
+  };
 }
 
-export async function downloadProtected(path, filename) {
-  const blob = await fetchProtectedBlob(path);
+export async function downloadProtected(path, filename = "file") {
+  const { blob } = await fetchProtectedBlob(path);
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -94,5 +126,5 @@ export async function downloadProtected(path, filename) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

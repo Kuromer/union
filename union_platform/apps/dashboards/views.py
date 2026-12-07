@@ -18,7 +18,7 @@ class PresidentDashboardView(APIView):
         data = cache.get(key)
         if data is None:
             data = build_president_dashboard()
-            cache.set(key, data, timeout=60)
+            cache.set(key, data, timeout=10)
         return Response(data)
 
 
@@ -30,7 +30,7 @@ class VicePresidentDashboardView(APIView):
         data = cache.get(key)
         if data is None:
             data = build_vice_president_dashboard(request.user)
-            cache.set(key, data, timeout=60)
+            cache.set(key, data, timeout=10)
         return Response(data)
 
 
@@ -42,7 +42,7 @@ class HeadDashboardView(APIView):
         data = cache.get(key)
         if data is None:
             data = build_head_dashboard(request.user)
-            cache.set(key, data, timeout=60)
+            cache.set(key, data, timeout=10)
         return Response(data)
 
 
@@ -54,7 +54,7 @@ class HRDashboardView(APIView):
         data = cache.get(key)
         if data is None:
             data = build_hr_dashboard(request.user)
-            cache.set(key, data, timeout=60)
+            cache.set(key, data, timeout=10)
         return Response(data)
 
 
@@ -66,5 +66,5 @@ class ViceDashboardView(APIView):
         data = cache.get(key)
         if data is None:
             data = build_vice_dashboard(request.user)
-            cache.set(key, data, timeout=60)
+            cache.set(key, data, timeout=10)
         return Response(data)

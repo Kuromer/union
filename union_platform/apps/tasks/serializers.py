@@ -128,7 +128,7 @@ class TaskWriteSerializer(serializers.ModelSerializer):
 
         assignee_ids = attrs.get("assignees")
         if assignee_ids is not None:
-            users = list(User.objects.filter(pk__in=assignee_ids))
+            users = list(User.objects.platform_users().filter(pk__in=assignee_ids))
             if len(users) != len(set(assignee_ids)):
                 raise serializers.ValidationError({"assignees": "أحد المستخدمين المحددين غير موجود."})
             for u in users:
@@ -142,7 +142,7 @@ class TaskWriteSerializer(serializers.ModelSerializer):
         ids = list(explicit_ids or [])
         if assign_whole_team and team:
             team_member_ids = list(
-                User.objects.filter(
+                User.objects.platform_users().filter(
                     team=team,
                     is_active=True,
                     is_frozen=False,

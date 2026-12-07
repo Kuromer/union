@@ -120,12 +120,11 @@ def test_meeting_details_endpoint(users, teams, auth_client):
     excuses = [row["excuse_reason"] for row in res.data["attendance"] if row["excuse_reason"]]
     assert excuses == ["امتحان عملي"]
 
-    # VICE can inspect meeting details/minutes, but attendance rows are withheld when attendance.view is NONE
+    # VICE sees the same team meeting details & attendance read-only as HEAD, without write control
     vice_res = vice_dev.get(f"/api/v1/meetings/{meeting.id}/details")
     assert vice_res.status_code == 200
-    assert vice_res.data["can_view_attendance"] is False
-    assert vice_res.data["attendance"] is None
-    assert vice_res.data["attendance_summary"] is None
+    assert vice_res.data["can_view_attendance"] is True
+    assert len(vice_res.data["attendance"]) == 2
 
 
 @pytest.mark.django_db

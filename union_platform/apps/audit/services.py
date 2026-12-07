@@ -100,3 +100,40 @@ def log_read(user, model: str, object_id=None, detail: str = "قراءة سجل 
         changes={"detail": detail},
         request=request,
     )
+
+
+def submit_change_request(
+    *,
+    actor,
+    action: str,
+    target_model: str,
+    target_object_id=None,
+    payload=None,
+    reason: str = "",
+    base_updated_at=None,
+):
+    """Create a pending ChangeRequest for President approval and notify the President."""
+    from apps.accounts.models import User
+    from apps.announcements.services import notify
+    from .models import ChangeRequest
+
+    cr = ChangeRequest.objects.create(
+        requested_by=actor,
+        action=action,
+        target_model=target_model,
+        target_object_id=target_object_id,
+        payload=payload or {},
+        base_updated_at=base_updated_at,
+        reason=(reason or "").strip(),
+    )
+    president = User.objects.filter(role=User.Role.PRESIDENT, is_active=True).first()
+    if president:
+        notify(
+            user=president,
+            notif_type="CHANGE_REQUEST_NEW",
+            title=f"طلب موافقة جديد من {actor.get_role_display()}",
+            body=f"{cr.get_action_display()} على {cr.target_model}" + (f": {cr.reason}" if cr.reason else ""),
+            related_model="audit.ChangeRequest",
+            related_id=cr.pk,
+        )
+    return cr

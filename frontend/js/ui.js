@@ -15,30 +15,26 @@ export const STATUS_LABELS = {
   IN_PROGRESS: { label: "قيد التنفيذ", tone: "blue" },
   SUBMITTED: { label: "تم التسليم", tone: "orchid" },
   RETURNED: { label: "مرتجعة", tone: "amber" },
-  ACCEPTED: { label: "مقبولة", tone: "violet" },
+  ACCEPTED: { label: "مقبولة", tone: "emerald" },
   PENDING: { label: "معلق", tone: "amber" },
-  APPROVED: { label: "موافق عليه", tone: "cyan" },
+  APPROVED: { label: "موافق عليه", tone: "emerald" },
   REJECTED: { label: "مرفوض", tone: "orange" },
   CANCELLED: { label: "ملغي", tone: "orange" },
   PLANNED: { label: "مجدول", tone: "blue" },
-  HELD: { label: "منعقد", tone: "cyan" },
-  ACTIVE: { label: "سارية", tone: "cyan" },
+  HELD: { label: "منعقد", tone: "emerald" },
+  ACTIVE: { label: "سارية", tone: "emerald" },
   UPCOMING: { label: "قادمة", tone: "blue" },
   EXPIRED: { label: "منتهية", tone: "orange" },
   DRAFT: { label: "مسودة", tone: "amber" },
   FINAL: { label: "معتمد", tone: "violet" },
-  OPEN: { label: "مفتوحة", tone: "cyan" },
-  CLOSED: { label: "مغلقة", tone: "orchid" },
-  CONFIRMED: { label: "مؤكدة", tone: "blue" },
   PLANNING: { label: "قيد التخطيط", tone: "orchid" },
   DONE: { label: "منتهية", tone: "violet" },
-  PRESENT: { label: "حاضر", tone: "cyan" },
+  PRESENT: { label: "حاضر", tone: "emerald" },
   ABSENT_EXCUSED: { label: "غياب بعذر", tone: "amber" },
   ABSENT_UNEXCUSED: { label: "غياب بدون عذر", tone: "orange" },
-  LOW: { label: "منخفضة", tone: "cyan" },
-  MEDIUM: { label: "متوسطة", tone: "blue" },
-  HIGH: { label: "عالية", tone: "amber" },
-  URGENT: { label: "عاجلة", tone: "orange" },
+  TEAM: { label: "اجتماع تيم", tone: "cyan" },
+  GENERAL: { label: "اجتماع اتحاد عام", tone: "violet" },
+  EXEC: { label: "اجتماع قيادات", tone: "blue" },
 };
 
 export function badge(text, tone = "violet") {
@@ -50,32 +46,25 @@ export function statusBadge(status) {
   return badge(esc(info.label), info.tone);
 }
 
-export function progressBar(value, color = "var(--brand-cyan)") {
+export function progressBar(value, color = "var(--brand)") {
   const pct = Math.min(100, Math.max(0, Number(value) || 0));
   return `
-    <div style="width:100%;height:7px;border-radius:999px;background:var(--bg-subtle);overflow:hidden">
+    <div style="width:100%;height:5px;border-radius:999px;background:var(--bg-subtle);overflow:hidden">
       <div style="width:${pct}%;height:100%;background:${color};transition:width 0.3s ease"></div>
     </div>
   `;
 }
 
-export function statCard({ label, value, sub = "", accent = "var(--brand-violet)", iconHtml = "", to = "", rate = undefined }) {
+export function statCard({ label, value, sub = "", accent = "var(--brand)", to = "", rate = undefined }) {
   const cardHtml = `
-    <div class="stat-card" style="border-right-color:${accent};height:100%">
-      <div style="min-width:0;flex:1">
-        <div class="stat-label" style="display:flex;align-items:center;gap:6px">
-          <span>${esc(label)}</span>
-          ${to ? icon("arrowLeft", 13) : ""}
-        </div>
-        <div class="stat-value" style="color:${accent};margin-top:3px">${esc(value)}</div>
-        ${sub ? `<div style="font-size:12px;color:var(--text-muted);margin-top:4px">${esc(sub)}</div>` : ""}
-        ${rate !== undefined ? `<div style="margin-top:8px">${progressBar(rate, accent)}</div>` : ""}
+    <div class="stat-card" style="height:100%">
+      <div class="stat-label">
+        <span>${esc(label)}</span>
+        ${to ? icon("arrowLeft", 13) : ""}
       </div>
-      ${
-        iconHtml
-          ? `<div style="width:42px;height:42px;border-radius:12px;background:var(--bg-subtle);color:${accent};display:grid;place-items:center;flex-shrink:0">${iconHtml}</div>`
-          : ""
-      }
+      <div class="stat-value">${esc(value)}</div>
+      ${sub ? `<div class="stat-sub">${esc(sub)}</div>` : ""}
+      ${rate !== undefined ? `<div>${progressBar(rate, accent)}</div>` : ""}
     </div>
   `;
   if (to) {
@@ -91,7 +80,7 @@ export function loadingBox(text = "جاري التحميل...") {
 export function emptyState(title, subtitle = "", iconHtml = "") {
   return `
     <div class="empty-state">
-      ${iconHtml ? `<div class="page-icon" style="color:var(--brand-violet)">${iconHtml}</div>` : ""}
+      ${iconHtml ? `<div class="page-icon" style="color:var(--brand)">${iconHtml}</div>` : ""}
       <strong style="color:var(--text-main);font-size:15px">${esc(title)}</strong>
       ${subtitle ? `<span style="font-size:13px">${esc(subtitle)}</span>` : ""}
     </div>
@@ -106,6 +95,23 @@ export function fmtDate(iso) {
 export function fmtDateTime(iso) {
   if (!iso) return "—";
   return new Date(iso).toLocaleString("ar-EG");
+}
+
+export function showToast(message, tone = "info") {
+  let root = document.getElementById("toast-root");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "toast-root";
+    root.className = "toast-root";
+    document.body.appendChild(root);
+  }
+  const el = document.createElement("div");
+  el.className = `toast-item alert-${tone}`;
+  el.textContent = message;
+  root.appendChild(el);
+  setTimeout(() => {
+    el.remove();
+  }, 4200);
 }
 
 let modalRootEl = null;

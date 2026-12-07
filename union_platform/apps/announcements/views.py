@@ -66,7 +66,7 @@ class AnnouncementViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         ann = serializer.save(created_by=self.request.user)
-        target_users = User.objects.filter(is_active=True, is_frozen=False).exclude(pk=self.request.user.pk)
+        target_users = User.objects.platform_users().filter(is_active=True, is_frozen=False).exclude(pk=self.request.user.pk)
         if ann.scope == Announcement.Scope.TEAMS:
             team_ids = list(ann.teams.values_list("id", flat=True))
             target_users = target_users.filter(Q(team_id__in=team_ids) | Q(role=User.Role.VICE_PRESIDENT))
@@ -93,7 +93,7 @@ class AnnouncementViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"])
     def readers(self, request, pk=None):
         ann = self.get_object()
-        target_users = User.objects.filter(is_active=True)
+        target_users = User.objects.platform_users().filter(is_active=True)
         if ann.scope == Announcement.Scope.TEAMS:
             team_ids = list(ann.teams.values_list("id", flat=True))
             target_users = target_users.filter(

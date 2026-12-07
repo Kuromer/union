@@ -2,16 +2,9 @@ import { apiRequest } from "../api.js";
 import { authState, can } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
-import {
-  badge,
-  closeModal,
-  emptyState,
-  esc,
-  loadingBox,
-  openModal,
-} from "../ui.js";
+import { badge, closeModal, emptyState, esc, loadingBox, openModal, showToast } from "../ui.js";
 
-const ROLES = [
+const ALL_ROLES = [
   ["MEMBER", "عضو"],
   ["VICE", "نائب رئيس تيم (Vice)"],
   ["CONSULTANT", "استشاري تيم"],
@@ -24,13 +17,18 @@ const ROLES = [
 
 export async function renderUsersTeamsPage(container) {
   const me = authState.user;
-  const isPresident = me?.role === "PRESIDENT";
+  const role = me?.role;
+  const isPresident = role === "PRESIDENT";
+  const isHeadHR = role === "HEAD_HR";
+  const isConsultant = role === "CONSULTANT";
+  const isHead = role === "HEAD";
+  const isVP = role === "VICE_PRESIDENT";
+
   const canCreateUser = can("user.create");
   const canEditUser = can("user.edit");
   const canFreeze = can("user.freeze");
-  const canDeactivate = can("user.deactivate");
-  const canResetPwd = can("user.reset_password");
-  const canManageTeams = can("team.manage");
+  const canManageTeams = can("team.manage") || isVP;
+  const canResetPwd = isPresident || isConsultant;
 
   let activeTab = "users";
   let users = [];
@@ -40,6 +38,26 @@ export async function renderUsersTeamsPage(container) {
   let roleFilter = "";
 
   container.innerHTML = loadingBox();
+
+  function assignableRoles() {
+    if (isPresident) return ALL_ROLES.filter(([v]) => v !== "PRESIDENT" && v !== "VICE_PRESIDENT");
+    if (isHeadHR) return ALL_ROLES.filter(([v]) => !["PRESIDENT", "VICE_PRESIDENT", "CONSULTANT"].includes(v));
+    if (isConsultant) return ALL_ROLES.filter(([v]) => ["MEMBER", "VICE", "HEAD"].includes(v));
+    return ALL_ROLES.filter(([v]) => ["MEMBER", "VICE"].includes(v));
+  }
+
+  function canTouchTarget(target) {
+    if (String(target.id) === String(me?.id)) return false;
+    if (isPresident) return true;
+    if (isHeadHR) return !["PRESIDENT", "VICE_PRESIDENT", "CONSULTANT"].includes(target.role);
+    if (isConsultant || isHead) {
+      return (
+        String(target.team) === String(me?.team) &&
+        !["PRESIDENT", "VICE_PRESIDENT", "CONSULTANT", "HEAD_HR"].includes(target.role)
+      );
+    }
+    return false;
+  }
 
   async function loadAll() {
     const uParams = new URLSearchParams();
@@ -62,11 +80,16 @@ export async function renderUsersTeamsPage(container) {
 
   function openUserModal(u = null) {
     const isEdit = Boolean(u);
+    const rolesList = assignableRoles();
+    const lockTeam = isConsultant || isHead;
+    const defaultTeam = u?.team || (lockTeam ? me?.team : teams[0]?.id || "");
+
     openModal(
       isEdit ? `تعديل بيانات ${u.full_name}` : "إضافة عضو جديد",
       `
         <form id="usr-form" class="stack-md">
           <div id="usr-err"></div>
+          ${isHeadHR ? `<div class="alert alert-info">أي إضافة أو تعديل على الأعضاء من Head HR يُرسل لرئيس الاتحاد للموافقة قبل التنفيذ.</div>` : ""}
           ${
             !isEdit
               ? `<div class="grid-2">
@@ -77,27 +100,28 @@ export async function renderUsersTeamsPage(container) {
           }
           <div class="grid-2">
             <div class="field"><label class="label">الاسم الكامل</label><input class="input" name="full_name" required value="${esc(u?.full_name || "")}" /></div>
-            <div class="field"><label class="label">البريد الإلكتروني</label><input class="input" type="email" name="email" required value="${esc(u?.email || "")}" /></div>
+            <div class="field"><label class="label">البريد الإلكتروني</label><input class="input" type="email" name="email" ${!isEdit || u?.email ? "required" : ""} value="${esc(u?.email || "")}" placeholder="${isEdit && !u?.email ? "اتركه فارغاً لعدم تغييره" : ""}" /></div>
           </div>
           <div class="grid-3">
             <div class="field"><label class="label">رقم الهاتف</label><input class="input" name="phone" value="${esc(u?.phone || "")}" /></div>
             <div class="field">
               <label class="label">الدور</label>
               <select class="select" name="role">
-                ${ROLES.map(([val, lbl]) => `<option value="${val}" ${u?.role === val ? "selected" : ""}>${lbl}</option>`).join("")}
+                ${rolesList.map(([val, lbl]) => `<option value="${val}" ${u?.role === val ? "selected" : ""}>${lbl}</option>`).join("")}
               </select>
             </div>
             <div class="field">
               <label class="label">التيم</label>
-              <select class="select" name="team">
+              <select class="select" name="team" ${lockTeam ? "disabled" : ""}>
                 <option value="">بدون تيم</option>
-                ${teams.map((t) => `<option value="${esc(t.id)}" ${String(t.id) === String(u?.team || "") ? "selected" : ""}>${esc(t.name)} (${esc(t.code)})</option>`).join("")}
+                ${teams.map((t) => `<option value="${esc(t.id)}" ${String(t.id) === String(defaultTeam) ? "selected" : ""}>${esc(t.name)} (${esc(t.code)})</option>`).join("")}
               </select>
             </div>
           </div>
+          ${isHeadHR ? `<div class="field"><label class="label">سبب الطلب للرئيس (اختياري)</label><input class="input" name="reason" placeholder="أدخل سبب الطلب (يمكنك تركه فارغاً)..." /></div>` : ""}
           <div class="row-end">
             <button type="button" class="btn btn-secondary" id="usr-cancel">إلغاء</button>
-            <button type="submit" class="btn btn-primary">${isEdit ? "حفظ التعديلات" : "إنشاء الحساب"}</button>
+            <button type="submit" class="btn btn-primary">${isHeadHR ? "إرسال طلب للرئيس" : isEdit ? "حفظ التعديلات" : "إنشاء الحساب"}</button>
           </div>
         </form>
       `,
@@ -105,16 +129,21 @@ export async function renderUsersTeamsPage(container) {
         slot.querySelector("#usr-cancel")?.addEventListener("click", closeModal);
         slot.querySelector("#usr-form")?.addEventListener("submit", async (e) => {
           e.preventDefault();
-          const fd = new FormData(e.target);
-          const payload = Object.fromEntries(fd.entries());
+          const payload = Object.fromEntries(new FormData(e.target).entries());
+          if (lockTeam) payload.team = me.team;
           if (!payload.team) payload.team = null;
+          if (isEdit && !payload.email) delete payload.email;
+          if (isEdit && !payload.phone) delete payload.phone;
           try {
-            if (isEdit) {
-              await apiRequest(`/users/${u.id}/`, { method: "PATCH", body: JSON.stringify(payload) });
-            } else {
-              await apiRequest("/users/", { method: "POST", body: JSON.stringify(payload) });
-            }
+            const res = isEdit
+              ? await apiRequest(`/users/${u.id}/`, { method: "PATCH", body: JSON.stringify(payload) })
+              : await apiRequest("/users/", { method: "POST", body: JSON.stringify(payload) });
             closeModal();
+            if (res?.pending_approval) {
+              showToast(res.detail || "تم إرسال الطلب إلى رئيس الاتحاد للموافقة قبل التنفيذ.", "info");
+            } else {
+              showToast(isEdit ? "تم تحديث الحساب بنجاح." : "تم إنشاء الحساب بنجاح.", "success");
+            }
             await loadAll();
           } catch (err) {
             slot.querySelector("#usr-err").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
@@ -127,18 +156,19 @@ export async function renderUsersTeamsPage(container) {
   function openTeamModal(t = null) {
     const isEdit = Boolean(t);
     openModal(
-      isEdit ? `تعديل التيم ${t.code}` : "إضافة تيم جديد",
+      isVP ? (isEdit ? "اقتراح تعديل التيم (يُرسل للرئيس)" : "اقتراح تيم جديد (يُرسل للرئيس)") : isEdit ? `تعديل التيم ${t.code}` : "إضافة تيم جديد",
       `
         <form id="tm-form" class="stack-md">
           <div id="tm-err"></div>
           <div class="grid-2">
-            <div class="field"><label class="label">كود التيم</label><input class="input" name="code" required value="${esc(t?.code || "")}" placeholder="مثال: TECH" /></div>
-            <div class="field"><label class="label">اسم التيم</label><input class="input" name="name" required value="${esc(t?.name || "")}" placeholder="تيم التقنية" /></div>
+            <div class="field"><label class="label">كود التيم</label><input class="input" name="code" required value="${esc(t?.code || "")}" placeholder="مثال: Media" /></div>
+            <div class="field"><label class="label">اسم التيم</label><input class="input" name="name" required value="${esc(t?.name || "")}" /></div>
           </div>
           <div class="field"><label class="label">الوصف</label><textarea class="textarea" name="description" rows="2">${esc(t?.description || "")}</textarea></div>
+          ${isVP ? `<div class="field"><label class="label">سبب الطلب للرئيس (اختياري)</label><input class="input" name="reason" placeholder="أدخل سبب الطلب (يمكنك تركه فارغاً)..." /></div>` : ""}
           <div class="row-end">
             <button type="button" class="btn btn-secondary" id="tm-cancel">إلغاء</button>
-            <button type="submit" class="btn btn-primary">${isEdit ? "حفظ" : "إنشاء التيم"}</button>
+            <button type="submit" class="btn btn-primary">${isVP ? "إرسال للرئيس" : isEdit ? "حفظ" : "إنشاء التيم"}</button>
           </div>
         </form>
       `,
@@ -147,13 +177,31 @@ export async function renderUsersTeamsPage(container) {
         slot.querySelector("#tm-form")?.addEventListener("submit", async (e) => {
           e.preventDefault();
           const payload = Object.fromEntries(new FormData(e.target).entries());
+          const reason = String(payload.reason || "").trim();
+          delete payload.reason;
           try {
+            if (isVP) {
+              await apiRequest("/change-requests/", {
+                method: "POST",
+                body: JSON.stringify({
+                  action: isEdit ? "UPDATE" : "CREATE",
+                  target_model: "teams.Team",
+                  ...(isEdit ? { target_object_id: t.id } : {}),
+                  payload,
+                  reason,
+                }),
+              });
+              closeModal();
+              showToast("تم إرسال طلب التيم إلى رئيس الاتحاد.", "success");
+              return;
+            }
             if (isEdit) {
               await apiRequest(`/teams/${t.id}/`, { method: "PATCH", body: JSON.stringify(payload) });
             } else {
               await apiRequest("/teams/", { method: "POST", body: JSON.stringify(payload) });
             }
             closeModal();
+            showToast("تم حفظ التيم.", "success");
             await loadAll();
           } catch (err) {
             slot.querySelector("#tm-err").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
@@ -168,15 +216,15 @@ export async function renderUsersTeamsPage(container) {
       <div class="stack-lg">
         <div class="page-header">
           <div class="page-title-wrap">
-            <div class="page-icon" style="background:rgba(37,99,235,0.12);color:var(--brand-blue)">${icon("users", 20)}</div>
+            <div class="page-icon">${icon("users", 20)}</div>
             <div>
               <h1 class="page-title">الأعضاء والتيمات</h1>
-              <div class="page-subtitle">إدارة أعضاء الاتحاد، صلاحياتهم، وتفاصيل كل تيم</div>
+              <div class="page-subtitle">إدارة أعضاء الاتحاد، صلاحياتهم، وتفاصيل كل تيم حسب الضوابط</div>
             </div>
           </div>
           <div class="row" style="gap:8px">
-            ${canCreateUser && activeTab === "users" ? `<button type="button" class="btn btn-primary" id="btn-add-user">${icon("plus", 16)} إضافة عضو</button>` : ""}
-            ${canManageTeams && activeTab === "teams" ? `<button type="button" class="btn btn-primary" id="btn-add-team">${icon("plus", 16)} تيم جديد</button>` : ""}
+            ${canCreateUser && activeTab === "users" ? `<button type="button" class="btn btn-primary" id="btn-add-user">${icon("plus", 16)} ${isHeadHR ? "طلب إضافة عضو" : "إضافة عضو"}</button>` : ""}
+            ${canManageTeams && activeTab === "teams" ? `<button type="button" class="btn btn-primary" id="btn-add-team">${icon("plus", 16)} ${isVP ? "اقتراح تيم" : "تيم جديد"}</button>` : ""}
           </div>
         </div>
 
@@ -196,7 +244,7 @@ export async function renderUsersTeamsPage(container) {
                     </select>
                     <select class="select" id="usr-role-f" style="max-width:170px">
                       <option value="">كل الأدوار</option>
-                      ${ROLES.map(([val, lbl]) => `<option value="${val}" ${roleFilter === val ? "selected" : ""}>${lbl}</option>`).join("")}
+                      ${ALL_ROLES.map(([val, lbl]) => `<option value="${val}" ${roleFilter === val ? "selected" : ""}>${lbl}</option>`).join("")}
                     </select>
                   </div>`
                 : ""
@@ -212,63 +260,49 @@ export async function renderUsersTeamsPage(container) {
                     ? emptyState("لا يوجد أعضاء مطابقون", "", icon("users", 22))
                     : `<div class="table-wrap">
                         <table class="table">
-                          <thead>
-                            <tr>
-                              <th>الاسم</th>
-                              <th>الدور</th>
-                              <th>التيم</th>
-                              <th>التواصل</th>
-                              <th>الحالة</th>
-                              <th>إجراءات</th>
-                            </tr>
-                          </thead>
+                          <thead><tr><th>الاسم</th><th>الدور</th><th>التيم</th><th>التواصل</th><th>الحالة</th><th>إجراءات</th></tr></thead>
                           <tbody>
                             ${users
-                              .map(
-                                (u) => `
-                                <tr>
-                                  <td>
-                                    <strong>${esc(u.full_name)}</strong>
-                                    ${u.username ? `<div style="font-size:11.5px;color:var(--text-muted)">@${esc(u.username)}</div>` : ""}
-                                  </td>
-                                  <td>${badge(esc(u.role_display || u.role), "violet")}</td>
-                                  <td>
-                                    ${
-                                      u.team
-                                        ? `<a href="/teams/${esc(u.team)}" data-link="/teams/${esc(u.team)}">${badge(esc(u.team_code), "cyan")}</a>`
-                                        : `<span style="color:var(--text-muted)">—</span>`
-                                    }
-                                  </td>
-                                  <td style="font-size:12.5px">
-                                    ${u.email ? `<div>${esc(u.email)}</div>` : `<span style="color:var(--text-muted)">محجوب للخصوصية</span>`}
-                                    ${u.phone ? `<div style="color:var(--text-muted)">${esc(u.phone)}</div>` : ""}
-                                  </td>
-                                  <td>
-                                    ${
-                                      !u.is_active
-                                        ? badge("معطل", "orange")
-                                        : u.is_frozen
-                                        ? badge("مجمد", "amber")
-                                        : badge("نشط", "cyan")
-                                    }
-                                  </td>
-                                  <td>
-                                    <div class="row" style="gap:4px;flex-wrap:wrap">
-                                      ${canEditUser ? `<button type="button" class="btn btn-ghost btn-sm usr-edit" data-id="${esc(u.id)}" title="تعديل">${icon("edit", 14)}</button>` : ""}
+                              .map((u) => {
+                                const allowed = canTouchTarget(u);
+                                return `
+                                  <tr>
+                                    <td><strong>${esc(u.full_name)}</strong>${u.username ? `<div style="font-size:11.5px;color:var(--text-muted)">@${esc(u.username)}</div>` : ""}</td>
+                                    <td>${badge(esc(u.role_display || u.role), "violet")}</td>
+                                    <td>${u.team ? `<a href="/teams/${esc(u.team)}" data-link="/teams/${esc(u.team)}">${badge(esc(u.team_code), "cyan")}</a>` : `<span style="color:var(--text-muted)">—</span>`}</td>
+                                    <td style="font-size:12.5px">
                                       ${
-                                        canFreeze && String(u.id) !== String(me?.id)
-                                          ? u.is_frozen
-                                            ? `<button type="button" class="btn btn-secondary btn-sm usr-unfreeze" data-id="${esc(u.id)}">فك التجميد</button>`
-                                            : `<button type="button" class="btn btn-danger btn-sm usr-freeze" data-id="${esc(u.id)}">تجميد</button>`
-                                          : ""
+                                        !("phone" in u) && !("email" in u)
+                                          ? `<span style="color:var(--text-muted)">محجوب للخصوصية</span>`
+                                          : `${u.email ? `<div>${esc(u.email)}</div>` : ""}${
+                                              u.phone
+                                                ? `<div style="color:${u.email ? "var(--text-muted)" : "var(--text-main)"}">${esc(u.phone)}</div>`
+                                                : !u.email
+                                                  ? `<span style="color:var(--text-muted)">لا يوجد رقم</span>`
+                                                  : ""
+                                            }`
                                       }
-                                      ${canResetPwd && String(u.id) !== String(me?.id) ? `<button type="button" class="btn btn-ghost btn-sm usr-reset" data-id="${esc(u.id)}" title="تعيين كلمة مرور">${icon("key", 14)}</button>` : ""}
-                                      ${canDeactivate && u.is_active && String(u.id) !== String(me?.id) ? `<button type="button" class="btn btn-ghost btn-sm usr-deact" data-id="${esc(u.id)}" title="تعطيل">${icon("trash", 14, "var(--brand-orange)")}</button>` : ""}
-                                    </div>
-                                  </td>
-                                </tr>
-                              `
-                              )
+                                    </td>
+                                    <td>${!u.is_active ? badge("معطل", "orange") : u.is_frozen ? badge("مجمد", "amber") : badge("نشط", "emerald")}</td>
+                                    <td>
+                                      <div class="row" style="gap:4px;flex-wrap:wrap">
+                                        ${canEditUser && allowed ? `<button type="button" class="btn btn-ghost btn-sm usr-edit" data-id="${esc(u.id)}" title="تعديل">${icon("edit", 14)}</button>` : ""}
+                                        ${
+                                          canFreeze && allowed
+                                            ? u.is_frozen
+                                              ? !isHead
+                                                ? `<button type="button" class="btn btn-secondary btn-sm usr-unfreeze" data-id="${esc(u.id)}">${isHeadHR ? "طلب فك التجميد" : "فك التجميد"}</button>`
+                                                : ""
+                                              : `<button type="button" class="btn btn-danger btn-sm usr-freeze" data-id="${esc(u.id)}">${isHeadHR || isHead ? "طلب تجميد" : "تجميد"}</button>`
+                                            : ""
+                                        }
+                                        ${canResetPwd && allowed ? `<button type="button" class="btn btn-ghost btn-sm usr-reset" data-id="${esc(u.id)}" title="تعيين كلمة مرور">${icon("key", 14)}</button>` : ""}
+                                        ${canFreeze && allowed && u.is_active ? `<button type="button" class="btn btn-ghost btn-sm usr-deact" data-id="${esc(u.id)}" title="${isHeadHR || isHead ? "طلب حذف/تعطيل" : "تعطيل"}">${icon("trash", 14, "var(--tone-rose)")}</button>` : ""}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                `;
+                              })
                               .join("")}
                           </tbody>
                         </table>
@@ -283,9 +317,7 @@ export async function renderUsersTeamsPage(container) {
                       <div class="row-between" style="align-items:flex-start">
                         <div>
                           ${badge(esc(t.code), "violet")}
-                          <h3 style="margin:8px 0 4px;font-size:16px;font-weight:800">
-                            <a href="/teams/${esc(t.id)}" data-link="/teams/${esc(t.id)}" style="color:var(--text-main)">${esc(t.name)}</a>
-                          </h3>
+                          <h3 style="margin:8px 0 4px;font-size:16px;font-weight:800"><a href="/teams/${esc(t.id)}" data-link="/teams/${esc(t.id)}" style="color:var(--text-main)">${esc(t.name)}</a></h3>
                           <p style="margin:0;font-size:12.5px;color:var(--text-muted)">${esc(t.description || "لا يوجد وصف")}</p>
                         </div>
                         ${canManageTeams ? `<button type="button" class="btn btn-ghost btn-sm tm-edit" data-id="${esc(t.id)}">${icon("edit", 14)}</button>` : ""}
@@ -342,26 +374,80 @@ export async function renderUsersTeamsPage(container) {
       });
     });
 
-    container.querySelectorAll(".usr-freeze").forEach((b) => {
-      b.addEventListener("click", async () => {
-        const reason = window.prompt("سبب التجميد (3 أحرف على الأقل):");
-        if (!reason || reason.trim().length < 3) return;
-        try {
-          await apiRequest(`/users/${b.dataset.id}/freeze/`, { method: "POST", body: JSON.stringify({ reason: reason.trim() }) });
-          await loadAll();
-        } catch (err) {
-          window.alert(err.message);
+    function openActionReasonModal({ title, notice = "", submitLabel, btnClass = "btn-primary", onSubmit }) {
+      openModal(
+        title,
+        `
+          <form id="usr-act-form" class="stack-md">
+            <div id="usr-act-err"></div>
+            ${notice ? `<div class="alert alert-info">${esc(notice)}</div>` : ""}
+            <div class="field">
+              <label class="label">سبب الطلب / الإجراء (اختياري)</label>
+              <input class="input" name="reason" placeholder="أدخل السبب (يمكنك تركه فارغاً)..." />
+            </div>
+            <div class="row-end">
+              <button type="button" class="btn btn-secondary" id="usr-act-cancel">إلغاء</button>
+              <button type="submit" class="btn ${btnClass}">${esc(submitLabel)}</button>
+            </div>
+          </form>
+        `,
+        (slot) => {
+          slot.querySelector("#usr-act-cancel")?.addEventListener("click", closeModal);
+          slot.querySelector("#usr-act-form")?.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.target);
+            const reason = String(fd.get("reason") || "").trim();
+            try {
+              await onSubmit(reason);
+              closeModal();
+            } catch (err) {
+              slot.querySelector("#usr-act-err").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+            }
+          });
         }
+      );
+    }
+
+    container.querySelectorAll(".usr-freeze").forEach((b) => {
+      b.addEventListener("click", () => {
+        const target = users.find((x) => String(x.id) === String(b.dataset.id));
+        const needsCR = isHeadHR || isHead;
+        openActionReasonModal({
+          title: needsCR ? `طلب تجميد حساب ${target?.full_name || ""}` : `تجميد حساب ${target?.full_name || ""}`,
+          notice: needsCR ? "سيتم إرسال طلب التجميد إلى رئيس الاتحاد للموافقة قبل التنفيذ." : "",
+          submitLabel: needsCR ? "إرسال الطلب للرئيس" : "تأكيد التجميد",
+          btnClass: "btn-danger",
+          onSubmit: async (reason) => {
+            const res = await apiRequest(`/users/${b.dataset.id}/freeze/`, { method: "POST", body: JSON.stringify({ reason }) });
+            showToast(res?.pending_approval ? res.detail : "تم تجميد الحساب.", res?.pending_approval ? "info" : "success");
+            await loadAll();
+          },
+        });
       });
     });
 
     container.querySelectorAll(".usr-unfreeze").forEach((b) => {
       b.addEventListener("click", async () => {
+        if (isHeadHR) {
+          const target = users.find((x) => String(x.id) === String(b.dataset.id));
+          openActionReasonModal({
+            title: `طلب فك تجميد حساب ${target?.full_name || ""}`,
+            notice: "سيتم إرسال طلب فك التجميد إلى رئيس الاتحاد للموافقة قبل التنفيذ.",
+            submitLabel: "إرسال الطلب للرئيس",
+            onSubmit: async (reason) => {
+              const res = await apiRequest(`/users/${b.dataset.id}/unfreeze/`, { method: "POST", body: JSON.stringify({ reason }) });
+              showToast(res?.pending_approval ? res.detail : "تم فك التجميد.", res?.pending_approval ? "info" : "success");
+              await loadAll();
+            },
+          });
+          return;
+        }
         try {
-          await apiRequest(`/users/${b.dataset.id}/unfreeze/`, { method: "POST" });
+          const res = await apiRequest(`/users/${b.dataset.id}/unfreeze/`, { method: "POST" });
+          showToast(res?.pending_approval ? res.detail : "تم فك التجميد.", res?.pending_approval ? "info" : "success");
           await loadAll();
         } catch (err) {
-          window.alert(err.message);
+          showToast(err.message, "error");
         }
       });
     });
@@ -371,26 +457,32 @@ export async function renderUsersTeamsPage(container) {
         const pwd = window.prompt("أدخل كلمة المرور المؤقتة الجديدة (8 أحرف فأكثر):");
         if (!pwd || pwd.length < 8) return;
         try {
-          await apiRequest(`/users/${b.dataset.id}/reset-password/`, {
-            method: "POST",
-            body: JSON.stringify({ temporary_password: pwd }),
-          });
-          window.alert("تم تعيين كلمة المرور بنجاح.");
+          await apiRequest(`/users/${b.dataset.id}/reset-password/`, { method: "POST", body: JSON.stringify({ temporary_password: pwd }) });
+          showToast("تم تعيين كلمة المرور المؤقتة.", "success");
         } catch (err) {
-          window.alert(err.message);
+          showToast(err.message, "error");
         }
       });
     });
 
     container.querySelectorAll(".usr-deact").forEach((b) => {
-      b.addEventListener("click", async () => {
-        if (!window.confirm("تعطيل هذا الحساب؟")) return;
-        try {
-          await apiRequest(`/users/${b.dataset.id}/deactivate/`, { method: "POST" });
-          await loadAll();
-        } catch (err) {
-          window.alert(err.message);
-        }
+      b.addEventListener("click", () => {
+        const target = users.find((x) => String(x.id) === String(b.dataset.id));
+        const needsCR = isHeadHR || isHead;
+        openActionReasonModal({
+          title: needsCR ? `طلب حذف / تعطيل حساب ${target?.full_name || ""}` : `تعطيل حساب ${target?.full_name || ""}`,
+          notice: needsCR ? "سيتم إرسال طلب الحذف/التعطيل إلى رئيس الاتحاد للموافقة قبل التنفيذ." : "هل أنت متأكد من تعطيل هذا الحساب؟",
+          submitLabel: needsCR ? "إرسال الطلب للرئيس" : "تأكيد التعطيل",
+          btnClass: "btn-danger",
+          onSubmit: async (reason) => {
+            const res = await apiRequest(`/users/${b.dataset.id}/deactivate/`, {
+              method: "POST",
+              body: JSON.stringify({ reason }),
+            });
+            showToast(res?.pending_approval ? res.detail : "تم تعطيل الحساب.", res?.pending_approval ? "info" : "success");
+            await loadAll();
+          },
+        });
       });
     });
 

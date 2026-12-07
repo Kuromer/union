@@ -1,21 +1,10 @@
 import { apiRequest } from "../api.js";
 import { can } from "../auth.js";
 import { icon } from "../icons.js";
-import {
-  badge,
-  closeModal,
-  emptyState,
-  esc,
-  fmtDateTime,
-  loadingBox,
-  openModal,
-  statusBadge,
-} from "../ui.js";
+import { badge, emptyState, esc, fmtDateTime, loadingBox, showToast, statusBadge } from "../ui.js";
 
 export async function renderChangeRequestsPage(container) {
-  const canCreate = can("changerequest.create");
   const canReview = can("changerequest.review");
-
   let statusFilter = "";
   let requests = [];
 
@@ -32,108 +21,15 @@ export async function renderChangeRequestsPage(container) {
     }
   }
 
-  function openNewRequestModal() {
-    openModal(
-      "تقديم طلب تعديل جديد",
-      `
-        <form id="cr-create-form" class="stack-md">
-          <div id="cr-create-err"></div>
-          <div class="grid-2">
-            <div class="field">
-              <label class="label">نوع العملية</label>
-              <select class="select" name="action" id="cr-action-sel">
-                <option value="UPDATE">تعديل</option>
-                <option value="CREATE">إنشاء جديد</option>
-                <option value="DELETE">حذف / أرشفة / إلغاء</option>
-              </select>
-            </div>
-            <div class="field">
-              <label class="label">العنصر المستهدف</label>
-              <select class="select" name="target_model" id="cr-model-sel">
-                <option value="events.Event">فعالية (Event)</option>
-                <option value="tasks.Task">مهمة (Task)</option>
-                <option value="finance.Transaction">معاملة مالية (Transaction)</option>
-                <option value="partnerships.Partner">شراكة (Partner)</option>
-              </select>
-            </div>
-          </div>
-          <div class="field" id="cr-target-id-wrap">
-            <label class="label">معرّف العنصر (UUID)</label>
-            <input class="input" name="target_object_id" placeholder="مطلوب في حالة التعديل أو الحذف" />
-          </div>
-          <div class="field">
-            <label class="label">بيانات التعديل المقترحة (JSON حقل:قيمة)</label>
-            <textarea class="textarea" name="payload_json" rows="4" placeholder='{"title": "العنوان الجديد"}'></textarea>
-          </div>
-          <div class="field">
-            <label class="label">سبب الطلب ومبرراته</label>
-            <textarea class="textarea" name="reason" required rows="3" placeholder="اشرح سبب التعديل المطلوب..."></textarea>
-          </div>
-          <div class="row-end">
-            <button type="button" class="btn btn-secondary" id="cr-create-cancel">إلغاء</button>
-            <button type="submit" class="btn btn-primary">إرسال للرئيس</button>
-          </div>
-        </form>
-      `,
-      (slot) => {
-        const actSel = slot.querySelector("#cr-action-sel");
-        const tidWrap = slot.querySelector("#cr-target-id-wrap");
-        const syncTid = () => {
-          tidWrap.style.display = actSel.value === "CREATE" ? "none" : "flex";
-        };
-        syncTid();
-        actSel?.addEventListener("change", syncTid);
-        slot.querySelector("#cr-create-cancel")?.addEventListener("click", closeModal);
-        slot.querySelector("#cr-create-form")?.addEventListener("submit", async (e) => {
-          e.preventDefault();
-          const errEl = slot.querySelector("#cr-create-err");
-          errEl.innerHTML = "";
-          const fd = new FormData(e.target);
-          let payloadObj = {};
-          const rawJson = String(fd.get("payload_json") || "").trim();
-          if (rawJson) {
-            try {
-              payloadObj = JSON.parse(rawJson);
-            } catch {
-              errEl.innerHTML = `<div class="alert alert-error">صيغة البيانات يجب أن تكون JSON صحيحاً.</div>`;
-              return;
-            }
-          }
-          const body = {
-            action: fd.get("action"),
-            target_model: fd.get("target_model"),
-            payload: payloadObj,
-            reason: String(fd.get("reason") || "").trim(),
-          };
-          const tid = String(fd.get("target_object_id") || "").trim();
-          if (body.action !== "CREATE" && tid) body.target_object_id = tid;
-          try {
-            await apiRequest("/change-requests/", { method: "POST", body: JSON.stringify(body) });
-            closeModal();
-            await loadRequests();
-          } catch (err) {
-            errEl.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
-          }
-        });
-      }
-    );
-  }
-
   function renderDiffTable(cr) {
     const rows = cr.diff_rows || [];
     if (!rows.length) {
-      return `<div style="font-size:13px;color:var(--text-muted)">لا توجد حقول مقترحة للمقارنة.</div>`;
+      return `<div style="font-size:13px;color:var(--text-muted);margin-top:8px">لا توجد حقول تفصيلية للمقارنة.</div>`;
     }
     return `
       <div class="table-wrap" style="margin-top:10px">
         <table class="table">
-          <thead>
-            <tr>
-              <th>الحقل</th>
-              <th>الحالة القديمة</th>
-              <th>الحالة الجديدة المقترحة</th>
-            </tr>
-          </thead>
+          <thead><tr><th>الحقل</th><th>الحالة القديمة</th><th>الحالة الجديدة المقترحة</th></tr></thead>
           <tbody>
             ${rows
               .map(
@@ -157,13 +53,12 @@ export async function renderChangeRequestsPage(container) {
       <div class="stack-lg">
         <div class="page-header">
           <div class="page-title-wrap">
-            <div class="page-icon" style="background:rgba(91,70,196,0.12);color:var(--brand-violet)">${icon("fileDiff", 20)}</div>
+            <div class="page-icon">${icon("fileDiff", 20)}</div>
             <div>
-              <h1 class="page-title">طلبات التعديل والمراجعة</h1>
-              <div class="page-subtitle">مقارنة واضحة بين الحالة القديمة والجديدة مع اسم ومنصب مقدم الطلب</div>
+              <h1 class="page-title">طلبات التعديل والموافقات (رئيس الاتحاد فقط)</h1>
+              <div class="page-subtitle">مقارنة واضحة بين الحالة القديمة والجديدة مع اسم ومنصب مقدم الطلب قبل الاعتماد</div>
             </div>
           </div>
-          ${canCreate ? `<button type="button" class="btn btn-primary" id="btn-new-cr">${icon("plus", 16)} طلب تعديل جديد</button>` : ""}
         </div>
 
         <div class="card">
@@ -177,7 +72,7 @@ export async function renderChangeRequestsPage(container) {
 
         ${
           !requests.length
-            ? emptyState("لا توجد طلبات تعديل", "", icon("fileDiff", 22))
+            ? emptyState("لا توجد طلبات تعديل في هذه القائمة", "", icon("fileDiff", 22))
             : `<div class="stack-md">
                 ${requests
                   .map(
@@ -195,20 +90,15 @@ export async function renderChangeRequestsPage(container) {
                             · ${esc(fmtDateTime(cr.created_at))}
                           </div>
                           <div style="margin-top:8px;font-size:13.5px">
-                            <strong>السبب:</strong> ${esc(cr.reason)}
+                            <strong>السبب:</strong> ${cr.reason ? esc(cr.reason) : `<span style="color:var(--text-muted)">بدون سبب مرفق</span>`}
                           </div>
                         </div>
 
                         <div class="row" style="gap:8px">
                           ${
                             canReview && cr.status === "PENDING"
-                              ? `<button type="button" class="btn btn-primary btn-sm cr-approve" data-id="${esc(cr.id)}">قبول وتطبيق</button>
+                              ? `<button type="button" class="btn btn-primary btn-sm cr-approve" data-id="${esc(cr.id)}">قبول وتنفيذ</button>
                                  <button type="button" class="btn btn-danger btn-sm cr-reject" data-id="${esc(cr.id)}">رفض</button>`
-                              : ""
-                          }
-                          ${
-                            canCreate && cr.status === "PENDING"
-                              ? `<button type="button" class="btn btn-ghost btn-sm cr-cancel" data-id="${esc(cr.id)}">إلغاء الطلب</button>`
                               : ""
                           }
                         </div>
@@ -232,7 +122,6 @@ export async function renderChangeRequestsPage(container) {
       </div>
     `;
 
-    container.querySelector("#btn-new-cr")?.addEventListener("click", openNewRequestModal);
     container.querySelectorAll(".tab[data-status]").forEach((t) => {
       t.addEventListener("click", () => {
         statusFilter = t.dataset.status;
@@ -242,12 +131,13 @@ export async function renderChangeRequestsPage(container) {
 
     container.querySelectorAll(".cr-approve").forEach((b) => {
       b.addEventListener("click", async () => {
-        if (!window.confirm("الموافقة على الطلب وتطبيق التعديل فوراً؟")) return;
+        if (!window.confirm("الموافقة على الطلب وتنفيذه فوراً؟")) return;
         try {
           await apiRequest(`/change-requests/${b.dataset.id}/approve/`, { method: "POST" });
+          showToast("تمت الموافقة على الطلب وتنفيذه.", "success");
           await loadRequests();
         } catch (err) {
-          window.alert(err.message);
+          showToast(err.message, "error");
         }
       });
     });
@@ -261,21 +151,10 @@ export async function renderChangeRequestsPage(container) {
             method: "POST",
             body: JSON.stringify({ review_note: note.trim() }),
           });
+          showToast("تم رفض الطلب.", "info");
           await loadRequests();
         } catch (err) {
-          window.alert(err.message);
-        }
-      });
-    });
-
-    container.querySelectorAll(".cr-cancel").forEach((b) => {
-      b.addEventListener("click", async () => {
-        if (!window.confirm("إلغاء هذا الطلب؟")) return;
-        try {
-          await apiRequest(`/change-requests/${b.dataset.id}/cancel/`, { method: "POST" });
-          await loadRequests();
-        } catch (err) {
-          window.alert(err.message);
+          showToast(err.message, "error");
         }
       });
     });

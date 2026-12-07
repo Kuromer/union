@@ -1,18 +1,8 @@
 import { apiRequest } from "../api.js";
-import { can } from "../auth.js";
+import { authState } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
-import {
-  badge,
-  closeModal,
-  esc,
-  fmtDate,
-  fmtDateTime,
-  loadingBox,
-  openModal,
-  statCard,
-  statusBadge,
-} from "../ui.js";
+import { badge, closeModal, esc, fmtDate, fmtDateTime, loadingBox, openModal, showToast, statCard, statusBadge } from "../ui.js";
 
 const TEAM_ROLES = [
   ["MEMBER", "عضو (Member)"],
@@ -25,7 +15,11 @@ const TEAM_ROLES = [
 
 export async function renderTeamDetailPage(container, params) {
   const teamId = params.id;
-  const canEditUser = can("user.edit");
+  const me = authState.user;
+  const canAssign =
+    me?.role === "PRESIDENT" ||
+    me?.role === "HEAD_HR" ||
+    (me?.role === "CONSULTANT" && String(me?.team) === String(teamId));
 
   let selectedPeriod = "";
   let details = null;
@@ -37,7 +31,7 @@ export async function renderTeamDetailPage(container, params) {
       const q = selectedPeriod ? `?scoring_period=${encodeURIComponent(selectedPeriod)}` : "";
       const [det, uRes] = await Promise.all([
         apiRequest(`/teams/${teamId}/details${q}`),
-        canEditUser ? apiRequest("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+        canAssign ? apiRequest("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
       ]);
       details = det;
       allUsers = uRes.results || [];
@@ -51,34 +45,49 @@ export async function renderTeamDetailPage(container, params) {
   }
 
   function openAssignMemberModal() {
-    const candidates = allUsers.filter((u) => u.is_active && u.role !== "PRESIDENT");
+    const isHR = me?.role === "HEAD_HR";
+    const isCons = me?.role === "CONSULTANT";
+    const candidates = allUsers.filter((u) => {
+      if (!u.is_active || u.role === "PRESIDENT" || String(u.id) === String(me?.id)) return false;
+      if (isHR && ["VICE_PRESIDENT", "CONSULTANT"].includes(u.role)) return false;
+      if (isCons && (String(u.team) !== String(me?.team) || ["VICE_PRESIDENT", "CONSULTANT", "HEAD_HR"].includes(u.role))) return false;
+      return true;
+    });
+    const allowedRoles = TEAM_ROLES.filter(([val]) => {
+      if (isHR && val === "CONSULTANT") return false;
+      if (isCons && ["CONSULTANT", "HEAD_HR"].includes(val)) return false;
+      return true;
+    });
+
     openModal(
-      `ضم عضو من المنصة إلى تيم ${details.team.code}`,
+      isHR ? `طلب ضم/نقل عضو إلى تيم ${details.team.code} (بموافقة الرئيس)` : `ضم عضو إلى تيم ${details.team.code}`,
       `
         <form id="td-assign-form" class="stack-md">
           <div id="td-assign-err"></div>
-          <div class="alert alert-info">سيتم نقل العضو إلى هذا التيم وتجريده تماماً من كل صلاحيات ومهام التعيين السابق بحيث يأخذ صلاحيات الدور الجديد فقط.</div>
+          <div class="alert alert-info">
+            ${
+              isHR
+                ? "سيتم إرسال طلب النقل وتغيير الدور إلى رئيس الاتحاد للموافقة قبل التنفيذ."
+                : "سيتم نقل العضو لهذا التيم وتجريده من كل صلاحيات ومهام الدور السابق ليأخذ الدور الجديد فقط."
+            }
+          </div>
           <div class="field">
             <label class="label">اختر العضو من المنصة</label>
             <select class="select" name="user_id" required>
               <option value="">اختر مستخدماً...</option>
-              ${candidates
-                .map(
-                  (u) =>
-                    `<option value="${esc(u.id)}">${esc(u.full_name)} — (${esc(u.role_display)}${u.team_code ? ` / ${esc(u.team_code)}` : ""})</option>`
-                )
-                .join("")}
+              ${candidates.map((u) => `<option value="${esc(u.id)}">${esc(u.full_name)} — (${esc(u.role_display)}${u.team_code ? ` / ${esc(u.team_code)}` : ""})</option>`).join("")}
             </select>
           </div>
           <div class="field">
             <label class="label">الدور داخل التيم</label>
             <select class="select" name="role" required>
-              ${TEAM_ROLES.map(([val, lbl]) => `<option value="${val}">${lbl}</option>`).join("")}
+              ${allowedRoles.map(([val, lbl]) => `<option value="${val}">${lbl}</option>`).join("")}
             </select>
           </div>
+          ${isHR ? `<div class="field"><label class="label">سبب الطلب للرئيس (اختياري)</label><input class="input" name="reason" placeholder="أدخل سبب النقل أو تغيير الدور (يمكنك تركه فارغاً)..." /></div>` : ""}
           <div class="row-end">
             <button type="button" class="btn btn-secondary" id="td-as-cancel">إلغاء</button>
-            <button type="submit" class="btn btn-primary">تأكيد الضم وتطبيق الصلاحيات</button>
+            <button type="submit" class="btn btn-primary">${isHR ? "إرسال الطلب للرئيس" : "تأكيد الضم"}</button>
           </div>
         </form>
       `,
@@ -88,11 +97,16 @@ export async function renderTeamDetailPage(container, params) {
           e.preventDefault();
           const fd = new FormData(e.target);
           try {
-            await apiRequest(`/teams/${teamId}/assign-member`, {
+            const res = await apiRequest(`/teams/${teamId}/assign-member`, {
               method: "POST",
-              body: JSON.stringify({ user_id: fd.get("user_id"), role: fd.get("role") }),
+              body: JSON.stringify({
+                user_id: fd.get("user_id"),
+                role: fd.get("role"),
+                ...(isHR ? { reason: String(fd.get("reason") || "").trim() } : {}),
+              }),
             });
             closeModal();
+            showToast(res?.pending_approval ? res.detail : "تم نقل وتعيين العضو بنجاح.", res?.pending_approval ? "info" : "success");
             await load();
           } catch (err) {
             slot.querySelector("#td-assign-err").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
@@ -115,7 +129,7 @@ export async function renderTeamDetailPage(container, params) {
       <div class="stack-lg">
         <div class="row-between" style="flex-wrap:wrap;gap:10px">
           <button type="button" class="btn btn-ghost btn-sm" id="tmd-back">${icon("arrowRight", 15)} العودة للأعضاء والتيمات</button>
-          ${canEditUser ? `<button type="button" class="btn btn-primary btn-sm" id="tmd-assign-btn">${icon("plus", 15)} إضافة عضو من المنصة</button>` : ""}
+          ${canAssign ? `<button type="button" class="btn btn-primary btn-sm" id="tmd-assign-btn">${icon("plus", 15)} ${me?.role === "HEAD_HR" ? "طلب ضم/نقل عضو" : "إضافة عضو من المنصة"}</button>` : ""}
         </div>
 
         <div class="card">
@@ -132,10 +146,10 @@ export async function renderTeamDetailPage(container, params) {
         </div>
 
         <div class="grid-stats">
-          ${statCard({ label: "أعضاء التيم", value: members.length, accent: "var(--brand-violet)", iconHtml: icon("users", 18) })}
-          ${statCard({ label: "المهام الجارية", value: tasks.length, accent: "var(--brand-blue)", iconHtml: icon("tasks", 18) })}
-          ${statCard({ label: "الاجتماعات", value: meetings.length, accent: "var(--brand-cyan)", iconHtml: icon("meetings", 18) })}
-          ${statCard({ label: "نسبة الحضور هذا الشهر", value: `${details.attendance_rate_month ?? 0}%`, accent: "var(--brand-orchid)", rate: details.attendance_rate_month ?? 0 })}
+          ${statCard({ label: "أعضاء التيم", value: members.length, accent: "var(--brand)", iconHtml: icon("users", 18) })}
+          ${statCard({ label: "المهام الجارية", value: tasks.length, accent: "var(--brand)", iconHtml: icon("tasks", 18) })}
+          ${statCard({ label: "الاجتماعات", value: meetings.length, accent: "var(--tone-cyan)", iconHtml: icon("meetings", 18) })}
+          ${statCard({ label: "نسبة الحضور هذا الشهر", value: `${details.attendance_rate_month ?? 0}%`, accent: "var(--tone-emerald)", rate: details.attendance_rate_month ?? 0 })}
         </div>
 
         <div class="card">
@@ -153,8 +167,12 @@ export async function renderTeamDetailPage(container, params) {
                       <td>${esc(m.open_tasks_count ?? 0)}</td>
                       <td>${esc(m.unexcused_absences ?? 0)}</td>
                       <td style="font-size:12.5px">
-                        ${m.email ? `<div>${esc(m.email)} ${m.phone ? `· ${esc(m.phone)}` : ""}</div>` : `<span style="color:var(--text-muted)">محجوب</span>`}
-                        ${(m.enrolled_courses || []).length ? `<div style="color:var(--text-muted)">المواد: ${esc(m.enrolled_courses.join("، "))}</div>` : ""}
+                        ${
+                          !("phone" in m) && !("email" in m)
+                            ? `<span style="color:var(--text-muted)">محجوب للخصوصية</span>`
+                            : `${m.email ? `<div>${esc(m.email)} ${m.phone ? `· ${esc(m.phone)}` : ""}</div>` : m.phone ? `<div>${esc(m.phone)}</div>` : `<span style="color:var(--text-muted)">لا يوجد رقم</span>`}`
+                        }
+                        ${(m.enrolled_courses || []).length ? `<div style="color:var(--text-muted)">المواد: ${esc(m.enrolled_courses.map((c) => c.name || c).join("، "))}</div>` : ""}
                       </td>
                     </tr>
                   `
@@ -171,12 +189,7 @@ export async function renderTeamDetailPage(container, params) {
                 <div class="card-header">
                   <h2 class="card-title">ملخص سكور التيم</h2>
                   <select class="select" id="tmd-period-sel" style="max-width:200px">
-                    ${periods
-                      .map(
-                        (p) =>
-                          `<option value="${esc(p.id)}" ${String(p.id) === String(scoring.period_id) ? "selected" : ""}>${esc(p.name)}</option>`
-                      )
-                      .join("")}
+                    ${periods.map((p) => `<option value="${esc(p.id)}" ${String(p.id) === String(scoring.period_id) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
                   </select>
                 </div>
                 <div class="table-wrap">
@@ -190,7 +203,7 @@ export async function renderTeamDetailPage(container, params) {
                             <td><strong>${esc(r.member_name)}</strong></td>
                             <td>${esc((Number(r.head_score || 0) + Number(r.head_task_score || 0)).toFixed(1))}</td>
                             <td>${esc((Number(r.hr_score || 0) + Number(r.hr_task_score || 0)).toFixed(1))}</td>
-                            <td><strong style="color:var(--brand-violet)">${esc(r.total_score)}</strong></td>
+                            <td><strong style="color:var(--brand)">${esc(r.total_score)}</strong></td>
                           </tr>
                         `
                         )
@@ -212,10 +225,7 @@ export async function renderTeamDetailPage(container, params) {
                       .map(
                         (t) => `
                         <a href="/tasks/${esc(t.id)}" data-link="/tasks/${esc(t.id)}" class="row-between" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle)">
-                          <div>
-                            <strong style="color:var(--text-main)">${esc(t.title)}</strong>
-                            <div style="font-size:12px;color:var(--text-muted)">${esc(fmtDateTime(t.deadline))}</div>
-                          </div>
+                          <div><strong style="color:var(--text-main)">${esc(t.title)}</strong><div style="font-size:12px;color:var(--text-muted)">${esc(fmtDateTime(t.deadline))}</div></div>
                           ${statusBadge(t.overall_status)}
                         </a>
                       `
@@ -235,10 +245,7 @@ export async function renderTeamDetailPage(container, params) {
                       .map(
                         (m) => `
                         <a href="/meetings/${esc(m.id)}" data-link="/meetings/${esc(m.id)}" class="row-between" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle)">
-                          <div>
-                            <strong style="color:var(--text-main)">${esc(m.title)}</strong>
-                            <div style="font-size:12px;color:var(--text-muted)">${esc(fmtDate(m.date))} · ${esc((m.start_time || "").slice(0, 5))}</div>
-                          </div>
+                          <div><strong style="color:var(--text-main)">${esc(m.title)}</strong><div style="font-size:12px;color:var(--text-muted)">${esc(fmtDate(m.date))} · ${esc((m.start_time || "").slice(0, 5))}</div></div>
                           ${statusBadge(m.status)}
                         </a>
                       `
@@ -251,9 +258,7 @@ export async function renderTeamDetailPage(container, params) {
               events.length
                 ? `<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
                     <strong style="font-size:13px">الفعاليات المشاركة:</strong>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-                      ${events.map((ev) => badge(esc(ev.title), "orchid")).join("")}
-                    </div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${events.map((ev) => badge(esc(ev.title), "orchid")).join("")}</div>
                   </div>`
                 : ""
             }

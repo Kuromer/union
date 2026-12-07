@@ -1,5 +1,5 @@
 import { apiRequest } from "../api.js";
-import { can } from "../auth.js";
+import { authState, can } from "../auth.js";
 import { icon } from "../icons.js";
 import {
   badge,
@@ -9,6 +9,7 @@ import {
   fmtDateTime,
   loadingBox,
   openModal,
+  showToast,
   statusBadge,
 } from "../ui.js";
 
@@ -21,10 +22,12 @@ function toLocalInputValue(iso) {
 }
 
 export async function renderEventsPage(container) {
-  const canWrite = can("event.write");
+  const user = authState.user;
+  const isVP = user?.role === "VICE_PRESIDENT";
+  const canCreate = can("event.create") || isVP;
+  const canEdit = can("event.edit") || isVP;
   const canFinance = can("finance.view");
-  const canLogistics = can("event.logistics");
-  const canChecklist = can("event.checklist");
+  const canItemsManage = can("event.items.manage");
 
   let events = [];
   let teams = [];
@@ -53,33 +56,18 @@ export async function renderEventsPage(container) {
     const respSet = new Set((ev?.responsible_teams || []).map(String));
 
     openModal(
-      isEdit ? "تعديل الفعالية" : "إضافة فعالية جديدة",
+      isVP ? (isEdit ? "اقتراح تعديل فعالية (يُرسل للرئيس)" : "اقتراح فعالية جديدة (يُرسل للرئيس)") : isEdit ? "تعديل الفعالية" : "إضافة فعالية جديدة",
       `
         <form id="ev-modal-form" class="stack-md">
           <div id="ev-modal-err"></div>
-          <div class="field">
-            <label class="label">اسم الفعالية</label>
-            <input class="input" name="title" required value="${esc(ev?.title || "")}" placeholder="مثال: مؤتمر التقنية السنوي" />
+          <div class="field"><label class="label">اسم الفعالية</label><input class="input" name="title" required value="${esc(ev?.title || "")}" /></div>
+          <div class="grid-2">
+            <div class="field"><label class="label">نوع الفعالية (كتابة حرة)</label><input class="input" name="type" required value="${esc(ev?.type || "")}" placeholder="ورشة عمل، ندوة، مسابقة، هاكاثون..." /></div>
+            <div class="field"><label class="label">المكان</label><input class="input" name="location" required value="${esc(ev?.location || "")}" /></div>
           </div>
           <div class="grid-2">
-            <div class="field">
-              <label class="label">نوع الفعالية (كتابة حرة)</label>
-              <input class="input" name="type" required value="${esc(ev?.type || "")}" placeholder="ورشة عمل، ندوة، مسابقة، معرض..." />
-            </div>
-            <div class="field">
-              <label class="label">المكان</label>
-              <input class="input" name="location" required value="${esc(ev?.location || "")}" placeholder="المدرج الرئيسي أو الحرم الجامعي" />
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <label class="label">تاريخ ووقت البداية</label>
-              <input class="input" type="datetime-local" name="start_datetime" required value="${esc(toLocalInputValue(ev?.start_datetime))}" />
-            </div>
-            <div class="field">
-              <label class="label">تاريخ ووقت النهاية</label>
-              <input class="input" type="datetime-local" name="end_datetime" required value="${esc(toLocalInputValue(ev?.end_datetime))}" />
-            </div>
+            <div class="field"><label class="label">البداية</label><input class="input" type="datetime-local" name="start_datetime" required value="${esc(toLocalInputValue(ev?.start_datetime))}" /></div>
+            <div class="field"><label class="label">النهاية</label><input class="input" type="datetime-local" name="end_datetime" required value="${esc(toLocalInputValue(ev?.end_datetime))}" /></div>
           </div>
           <div class="grid-2">
             <div class="field">
@@ -93,35 +81,21 @@ export async function renderEventsPage(container) {
             </div>
             ${
               canFinance
-                ? `<div class="field">
-                    <label class="label">الميزانية المخططة (جنيه)</label>
-                    <input class="input" type="number" min="0" step="0.01" name="budget_planned" value="${esc(ev?.budget_planned ?? 0)}" />
-                  </div>`
+                ? `<div class="field"><label class="label">الميزانية المخططة (EGP)</label><input class="input" type="number" min="0" step="0.01" name="budget_planned" value="${esc(ev?.budget_planned ?? 0)}" /></div>`
                 : `<div></div>`
             }
           </div>
           <div class="field">
             <label class="label">التيمات المسؤولة</label>
             <div class="grid-3" style="padding:8px;border:1px solid var(--border);border-radius:10px;max-height:130px;overflow-y:auto">
-              ${teams
-                .map(
-                  (t) => `
-                  <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
-                    <input type="checkbox" name="responsible_teams" value="${esc(t.id)}" ${respSet.has(String(t.id)) ? "checked" : ""} />
-                    <span>${esc(t.code)}</span>
-                  </label>
-                `
-                )
-                .join("")}
+              ${teams.map((t) => `<label style="display:flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" name="responsible_teams" value="${esc(t.id)}" ${respSet.has(String(t.id)) ? "checked" : ""} /><span>${esc(t.code)}</span></label>`).join("")}
             </div>
           </div>
-          <div class="field">
-            <label class="label">الوصف والأهداف</label>
-            <textarea class="textarea" name="description" rows="3">${esc(ev?.description || "")}</textarea>
-          </div>
+          <div class="field"><label class="label">الوصف</label><textarea class="textarea" name="description" rows="3">${esc(ev?.description || "")}</textarea></div>
+          ${isVP ? `<div class="field"><label class="label">سبب الطلب للرئيس (اختياري)</label><input class="input" name="reason" placeholder="أدخل سبب الطلب (يمكنك تركه فارغاً)..." /></div>` : ""}
           <div class="row-end">
             <button type="button" class="btn btn-secondary" id="ev-modal-cancel">إلغاء</button>
-            <button type="submit" class="btn btn-primary">${isEdit ? "حفظ التعديلات" : "إنشاء الفعالية"}</button>
+            <button type="submit" class="btn btn-primary">${isVP ? "إرسال للرئيس" : isEdit ? "حفظ" : "إنشاء الفعالية"}</button>
           </div>
         </form>
       `,
@@ -142,16 +116,30 @@ export async function renderEventsPage(container) {
             description: String(fd.get("description") || "").trim(),
             responsible_teams: Array.from(slot.querySelectorAll('input[name="responsible_teams"]:checked')).map((c) => c.value),
           };
-          if (canFinance && fd.get("budget_planned") !== null) {
-            payload.budget_planned = Number(fd.get("budget_planned") || 0);
-          }
+          if (canFinance && fd.get("budget_planned") !== null) payload.budget_planned = Number(fd.get("budget_planned") || 0);
           try {
+            if (isVP) {
+              await apiRequest("/change-requests/", {
+                method: "POST",
+                body: JSON.stringify({
+                  action: isEdit ? "UPDATE" : "CREATE",
+                  target_model: "events.Event",
+                  ...(isEdit ? { target_object_id: ev.id } : {}),
+                  payload,
+                  reason: String(fd.get("reason") || "").trim(),
+                }),
+              });
+              closeModal();
+              showToast("تم إرسال طلب الفعالية إلى رئيس الاتحاد.", "success");
+              return;
+            }
             if (isEdit) {
               await apiRequest(`/events/${ev.id}/`, { method: "PATCH", body: JSON.stringify(payload) });
             } else {
               await apiRequest("/events/", { method: "POST", body: JSON.stringify(payload) });
             }
             closeModal();
+            showToast(isEdit ? "تم تعديل الفعالية." : "تم إنشاء الفعالية.", "success");
             await loadEvents();
           } catch (err) {
             errEl.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
@@ -170,36 +158,37 @@ export async function renderEventsPage(container) {
       slot.innerHTML = loadingBox();
       try {
         const [cl, lg] = await Promise.all([
-          apiRequest(`/events/${ev.id}/checklist`).catch(() => ({ results: [] })),
-          canLogistics ? apiRequest(`/events/${ev.id}/logistics`).catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+          apiRequest(`/events/${ev.id}/checklist`).catch(() => []),
+          apiRequest(`/events/${ev.id}/logistics`).catch(() => []),
         ]);
-        checklist = cl.results || (Array.isArray(cl) ? cl : []);
-        logistics = lg.results || (Array.isArray(lg) ? lg : []);
+        checklist = Array.isArray(cl) ? cl : cl.results || [];
+        logistics = Array.isArray(lg) ? lg : lg.results || [];
       } catch (err) {
         slot.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
         return;
       }
 
       const evTeams = ev.teams || [];
+      const editableTeams =
+        user?.role === "PRESIDENT" ? evTeams : evTeams.filter((t) => String(t.id) === String(user?.team));
+      const canManageHere = canItemsManage && editableTeams.length > 0;
+
       slot.innerHTML = `
         <div class="stack-md">
-          <div class="row-between" style="flex-wrap:wrap">
-            <div class="tabs">
-              <button type="button" class="tab ${tab === "checklist" ? "active" : ""}" data-tab="checklist">قائمة المهام التحضيرية (${checklist.length})</button>
-              ${canLogistics ? `<button type="button" class="tab ${tab === "logistics" ? "active" : ""}" data-tab="logistics">اللوجستيات والتجهيزات (${logistics.length})</button>` : ""}
-            </div>
+          <div class="tabs">
+            <button type="button" class="tab ${tab === "checklist" ? "active" : ""}" data-tab="checklist">قائمة التحضير (${checklist.length})</button>
+            <button type="button" class="tab ${tab === "logistics" ? "active" : ""}" data-tab="logistics">اللوجستيات (${logistics.length})</button>
           </div>
 
           ${
             tab === "checklist"
-              ? `
-                <div class="stack-sm">
+              ? `<div class="stack-sm">
                   ${
-                    canChecklist && evTeams.length
+                    canManageHere
                       ? `<form id="cl-add-form" class="row" style="gap:8px;flex-wrap:wrap">
                           <input class="input" name="title" required placeholder="إضافة بند تحضيري..." style="flex:1;min-width:180px" />
                           <select class="select" name="team" style="width:150px">
-                            ${evTeams.map((t) => `<option value="${esc(t.id)}">${esc(t.code)}</option>`).join("")}
+                            ${editableTeams.map((t) => `<option value="${esc(t.id)}">${esc(t.code)}</option>`).join("")}
                           </select>
                           <button type="submit" class="btn btn-primary btn-sm">إضافة</button>
                         </form>`
@@ -208,65 +197,63 @@ export async function renderEventsPage(container) {
                   ${
                     checklist.length
                       ? checklist
-                          .map(
-                            (c) => `
-                            <div class="row-between" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle)">
-                              <label style="display:flex;align-items:center;gap:9px;cursor:pointer;flex:1">
-                                <input type="checkbox" class="cl-toggle" data-id="${esc(c.id)}" ${c.is_done ? "checked" : ""} ${canChecklist ? "" : "disabled"} />
-                                <span style="${c.is_done ? "text-decoration:line-through;color:var(--text-muted)" : "font-weight:600"}">${esc(c.title)}</span>
-                                ${badge(esc(c.team_code), "cyan")}
-                              </label>
-                              ${canChecklist ? `<button type="button" class="btn btn-ghost btn-sm cl-del" data-id="${esc(c.id)}">${icon("trash", 14, "var(--brand-orange)")}</button>` : ""}
-                            </div>
-                          `
-                          )
+                          .map((c) => {
+                            const canToggle = canItemsManage && (user?.role === "PRESIDENT" || String(c.team) === String(user?.team));
+                            return `
+                              <div class="row-between" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle)">
+                                <label style="display:flex;align-items:center;gap:9px;cursor:pointer;flex:1">
+                                  <input type="checkbox" class="cl-toggle" data-id="${esc(c.id)}" ${c.is_done ? "checked" : ""} ${canToggle ? "" : "disabled"} />
+                                  <span style="${c.is_done ? "text-decoration:line-through;color:var(--text-muted)" : "font-weight:600"}">${esc(c.title)}</span>
+                                  ${badge(esc(c.team_code), "cyan")}
+                                </label>
+                                ${canToggle ? `<button type="button" class="btn btn-ghost btn-sm cl-del" data-id="${esc(c.id)}">${icon("trash", 14, "var(--tone-rose)")}</button>` : ""}
+                              </div>
+                            `;
+                          })
                           .join("")
                       : `<div style="color:var(--text-muted);font-size:13px">لا توجد بنود تحضيرية بعد.</div>`
                   }
-                </div>
-              `
-              : `
-                <div class="stack-sm">
-                  <form id="lg-add-form" class="grid-3" style="gap:8px;align-items:end">
-                    <div class="field"><label class="label">الصنف / التجهيز</label><input class="input" name="name" required /></div>
-                    <div class="field"><label class="label">الكمية</label><input class="input" type="number" min="1" name="quantity" value="1" required /></div>
-                    <div class="field"><label class="label">التكلفة المقدرة</label><input class="input" type="number" min="0" step="0.01" name="estimated_cost" value="0" /></div>
-                    <div class="field"><label class="label">المورد</label><input class="input" name="supplier" /></div>
-                    <div class="field">
-                      <label class="label">التيم</label>
-                      <select class="select" name="team">
-                        ${evTeams.map((t) => `<option value="${esc(t.id)}">${esc(t.code)}</option>`).join("")}
-                      </select>
-                    </div>
-                    <button type="submit" class="btn btn-primary btn-sm">إضافة بند لوجستي</button>
-                  </form>
+                </div>`
+              : `<div class="stack-sm">
+                  ${
+                    canManageHere
+                      ? `<form id="lg-add-form" class="grid-3" style="gap:8px;align-items:end">
+                          <div class="field"><label class="label">الصنف</label><input class="input" name="name" required /></div>
+                          <div class="field"><label class="label">الكمية</label><input class="input" type="number" min="1" name="quantity" value="1" required /></div>
+                          <div class="field"><label class="label">التكلفة المقدرة</label><input class="input" type="number" min="0" step="0.01" name="estimated_cost" value="0" /></div>
+                          <div class="field"><label class="label">المورد</label><input class="input" name="supplier" /></div>
+                          <div class="field"><label class="label">التيم</label><select class="select" name="team">${editableTeams.map((t) => `<option value="${esc(t.id)}">${esc(t.code)}</option>`).join("")}</select></div>
+                          <button type="submit" class="btn btn-primary btn-sm">إضافة</button>
+                        </form>`
+                      : ""
+                  }
                   <div class="table-wrap">
                     <table class="table">
-                      <thead><tr><th>الصنف</th><th>التيم</th><th>الكمية</th><th>التكلفة المقدرة</th><th>الحالة</th><th></th></tr></thead>
+                      <thead><tr><th>الصنف</th><th>التيم</th><th>الكمية</th>${user?.role !== "MEMBER" ? `<th>التكلفة المقدرة</th>` : ""}<th>الحالة</th><th></th></tr></thead>
                       <tbody>
                         ${
                           logistics.length
                             ? logistics
-                                .map(
-                                  (l) => `
-                                  <tr>
-                                    <td><strong>${esc(l.name)}</strong>${l.supplier ? `<div style="font-size:11.5px;color:var(--text-muted)">${esc(l.supplier)}</div>` : ""}</td>
-                                    <td>${badge(esc(l.team_code || "عام"), "cyan")}</td>
-                                    <td>${esc(l.quantity)}</td>
-                                    <td>${esc(l.estimated_cost)}</td>
-                                    <td>${statusBadge(l.status)}</td>
-                                    <td><button type="button" class="btn btn-ghost btn-sm lg-del" data-id="${esc(l.id)}">${icon("trash", 14, "var(--brand-orange)")}</button></td>
-                                  </tr>
-                                `
-                                )
+                                .map((l) => {
+                                  const canDel = canItemsManage && (user?.role === "PRESIDENT" || String(l.team) === String(user?.team));
+                                  return `
+                                    <tr>
+                                      <td><strong>${esc(l.name)}</strong>${l.supplier ? `<div style="font-size:11.5px;color:var(--text-muted)">${esc(l.supplier)}</div>` : ""}</td>
+                                      <td>${badge(esc(l.team_code || "عام"), "cyan")}</td>
+                                      <td>${esc(l.quantity)}</td>
+                                      ${user?.role !== "MEMBER" ? `<td>${esc(l.estimated_cost ?? "—")}</td>` : ""}
+                                      <td>${statusBadge(l.status)}</td>
+                                      <td>${canDel ? `<button type="button" class="btn btn-ghost btn-sm lg-del" data-id="${esc(l.id)}">${icon("trash", 14, "var(--tone-rose)")}</button>` : ""}</td>
+                                    </tr>
+                                  `;
+                                })
                                 .join("")
                             : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">لا توجد تجهيزات مسجلة.</td></tr>`
                         }
                       </tbody>
                     </table>
                   </div>
-                </div>
-              `
+                </div>`
           }
         </div>
       `;
@@ -288,7 +275,7 @@ export async function renderEventsPage(container) {
           });
           await fetchAndRender(slot);
         } catch (err) {
-          window.alert(err.message);
+          showToast(err.message, "error");
         }
       });
 
@@ -301,19 +288,15 @@ export async function renderEventsPage(container) {
             });
             await fetchAndRender(slot);
           } catch (err) {
-            window.alert(err.message);
+            showToast(err.message, "error");
           }
         });
       });
 
       slot.querySelectorAll(".cl-del").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          try {
-            await apiRequest(`/events/${ev.id}/checklist/${btn.dataset.id}`, { method: "DELETE" });
-            await fetchAndRender(slot);
-          } catch (err) {
-            window.alert(err.message);
-          }
+          await apiRequest(`/events/${ev.id}/checklist/${btn.dataset.id}`, { method: "DELETE" });
+          await fetchAndRender(slot);
         });
       });
 
@@ -333,25 +316,19 @@ export async function renderEventsPage(container) {
           });
           await fetchAndRender(slot);
         } catch (err) {
-          window.alert(err.message);
+          showToast(err.message, "error");
         }
       });
 
       slot.querySelectorAll(".lg-del").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          try {
-            await apiRequest(`/events/${ev.id}/logistics/${btn.dataset.id}`, { method: "DELETE" });
-            await fetchAndRender(slot);
-          } catch (err) {
-            window.alert(err.message);
-          }
+          await apiRequest(`/events/${ev.id}/logistics/${btn.dataset.id}`, { method: "DELETE" });
+          await fetchAndRender(slot);
         });
       });
     }
 
-    openModal(`تجهيزات وبنود الفعالية: ${ev.title}`, "", (slot) => {
-      fetchAndRender(slot);
-    });
+    openModal(`تجهيزات وبنود الفعالية: ${ev.title}`, "", (slot) => fetchAndRender(slot));
   }
 
   function render() {
@@ -359,13 +336,13 @@ export async function renderEventsPage(container) {
       <div class="stack-lg">
         <div class="page-header">
           <div class="page-title-wrap">
-            <div class="page-icon" style="background:rgba(124,92,214,0.12);color:var(--brand-orchid)">${icon("events", 20)}</div>
+            <div class="page-icon">${icon("events", 20)}</div>
             <div>
               <h1 class="page-title">الفعاليات والأحداث</h1>
               <div class="page-subtitle">تنظيم فعاليات الاتحاد والتيمات، اللوجستيات، وقوائم التحضير</div>
             </div>
           </div>
-          ${canWrite ? `<button type="button" class="btn btn-primary" id="btn-add-ev">${icon("plus", 16)} فعالية جديدة</button>` : ""}
+          ${canCreate ? `<button type="button" class="btn btn-primary" id="btn-add-ev">${icon("plus", 16)} ${isVP ? "اقتراح فعالية للرئيس" : "فعالية جديدة"}</button>` : ""}
         </div>
 
         <div class="card">
@@ -383,7 +360,7 @@ export async function renderEventsPage(container) {
 
         ${
           !events.length
-            ? emptyState("لا توجد فعاليات مسجلة", "أضف فعالية جديدة أو غيّر فلاتر البحث", icon("events", 22))
+            ? emptyState("لا توجد فعاليات مسجلة", "", icon("events", 22))
             : `<div class="grid-2">
                 ${events
                   .map(
@@ -391,26 +368,20 @@ export async function renderEventsPage(container) {
                     <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px">
                       <div>
                         <div class="row-between" style="align-items:flex-start">
-                          <div>
-                            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                              <strong style="font-size:16px">${esc(ev.title)}</strong>
-                              ${statusBadge(ev.status)}
-                              ${badge(esc(ev.type || "عام"), "orchid")}
-                            </div>
+                          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                            <strong style="font-size:16px">${esc(ev.title)}</strong>
+                            ${statusBadge(ev.status)}
+                            ${badge(esc(ev.type || "عام"), "orchid")}
                           </div>
-                          ${canWrite ? `<button type="button" class="btn btn-ghost btn-sm btn-edit-ev" data-id="${esc(ev.id)}">${icon("edit", 15)}</button>` : ""}
+                          ${canEdit ? `<button type="button" class="btn btn-ghost btn-sm btn-edit-ev" data-id="${esc(ev.id)}">${icon("edit", 15)}</button>` : ""}
                         </div>
                         ${ev.description ? `<p style="margin:8px 0 0;font-size:13px;color:var(--text-secondary)">${esc(ev.description)}</p>` : ""}
                         <div style="font-size:12.5px;color:var(--text-muted);margin-top:10px;display:flex;flex-direction:column;gap:4px">
                           <span>من: <strong style="color:var(--text-main)">${esc(fmtDateTime(ev.start_datetime))}</strong> إلى <strong style="color:var(--text-main)">${esc(fmtDateTime(ev.end_datetime))}</strong></span>
-                          <span>المكان: <strong style="color:var(--text-main)">${esc(ev.location)}</strong></span>
-                          ${canFinance ? `<span>الميزانية المخططة: <strong style="color:var(--brand-violet)">${esc(ev.budget_planned)} EGP</strong></span>` : ""}
+                          <span>المكان: <strong style="color:var(--text-main)">${esc(ev.location || "—")}</strong></span>
+                          ${canFinance ? `<span>الميزانية المخططة: <strong style="color:var(--brand)">${esc(ev.budget_planned ?? 0)} EGP</strong></span>` : ""}
                         </div>
-                        ${
-                          (ev.teams || []).length
-                            ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${ev.teams.map((t) => badge(esc(t.code), "cyan")).join("")}</div>`
-                            : ""
-                        }
+                        ${(ev.teams || []).length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${ev.teams.map((t) => badge(esc(t.code), "cyan")).join("")}</div>` : ""}
                       </div>
                       <div class="row-between" style="padding-top:10px;border-top:1px solid var(--border)">
                         <button type="button" class="btn btn-secondary btn-sm btn-ev-ws" data-id="${esc(ev.id)}">التجهيزات والمهام التحضيرية</button>

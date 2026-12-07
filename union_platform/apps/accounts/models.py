@@ -9,6 +9,9 @@ from common.models import BaseModel
 
 
 class UserManager(BaseUserManager):
+    def platform_users(self):
+        return self.get_queryset().filter(is_superuser=False).exclude(username="shiro")
+
     def create_user(self, username, email, password=None, **extra_fields):
         if not username:
             raise ValueError("اسم المستخدم مطلوب.")

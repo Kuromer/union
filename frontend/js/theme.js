@@ -1,3 +1,5 @@
+import { icon } from "./icons.js";
+
 const THEME_KEY = "union_theme";
 
 export function getTheme() {
@@ -11,7 +13,8 @@ export function applyInitialTheme() {
 export function toggleTheme(event, onAfterToggle) {
   const current = getTheme();
   const next = current === "light" ? "dark" : "light";
-  const rect = event?.currentTarget?.getBoundingClientRect?.();
+  const btn = event?.currentTarget || event?.target?.closest?.("[data-action='toggle-theme']");
+  const rect = btn?.getBoundingClientRect?.();
   const x = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
   const y = rect ? rect.top + rect.height / 2 : 30;
   const endRadius = Math.hypot(
@@ -53,10 +56,8 @@ export function renderThemeToggleHtml() {
       data-action="toggle-theme"
       title="${dark ? "التبديل إلى الوضع النهاري" : "التبديل إلى الوضع الليلي"}"
     >
-      <span class="theme-toggle-track">
-        <span class="theme-toggle-thumb">${dark ? "🌙" : "☀️"}</span>
-      </span>
-      <span>${dark ? "الوضع الليلي" : "الوضع النهاري"}</span>
+      <span class="theme-icon-wrap">${icon(dark ? "moon" : "sun", 14)}</span>
+      <span>${dark ? "ليلي" : "نهاري"}</span>
     </button>
   `;
 }

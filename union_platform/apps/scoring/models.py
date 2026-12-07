@@ -170,3 +170,27 @@ class TaskScore(BaseModel):
 
     def __str__(self):
         return f"TaskScore({self.kind}, {self.task_id}, {self.member_id}: {self.points})"
+
+
+class HRMonthlyReport(BaseModel):
+    """Monthly report uploaded by Head HR covering HR team status and member performance."""
+
+    period = models.ForeignKey(ScoringPeriod, on_delete=models.PROTECT, related_name="hr_reports")
+    title = models.CharField(max_length=200)
+    notes = models.TextField(blank=True)
+    file_path = models.CharField(max_length=255)
+    original_name = models.CharField(max_length=255, blank=True)
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="uploaded_hr_reports",
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["period", "-created_at"]),
+        ]
+
+    def __str__(self):
+        return f"HRMonthlyReport({self.period_id}: {self.title})"

@@ -88,7 +88,12 @@ class ChangeRequest(models.Model):
         ("tasks.Task", "المهام"),
         ("events.Event", "الفعاليات"),
         ("finance.Transaction", "المالية"),
+        ("finance.MonthlyBudget", "الميزانيات الشهرية"),
         ("partnerships.Partner", "الشراكات"),
+        ("teams.Team", "التيمات"),
+        ("meetings.Meeting", "الاجتماعات"),
+        ("announcements.Announcement", "الإعلانات"),
+        ("accounts.User", "حسابات الأعضاء"),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -102,7 +107,7 @@ class ChangeRequest(models.Model):
     target_object_id = models.UUIDField(null=True, blank=True)
     payload = models.JSONField(default=dict)
     base_updated_at = models.DateTimeField(null=True, blank=True)
-    reason = models.TextField()
+    reason = models.TextField(blank=True, default="")
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
     reviewed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

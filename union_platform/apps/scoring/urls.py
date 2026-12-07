@@ -2,6 +2,7 @@ from django.urls import include, path
 from common.routers import OptionalSlashRouter
 from .views import (
     CriterionViewSet,
+    HRMonthlyReportViewSet,
     HRScoreViewSet,
     HeadScoreViewSet,
     LeaderboardView,
@@ -14,6 +15,7 @@ router = OptionalSlashRouter()
 router.register("periods", ScoringPeriodViewSet, basename="scoring-period")
 router.register("criteria", CriterionViewSet, basename="scoring-criterion")
 router.register("hr/scores", HRScoreViewSet, basename="hr-score")
+router.register("hr/reports", HRMonthlyReportViewSet, basename="hr-report")
 router.register("head/scores", HeadScoreViewSet, basename="head-score")
 
 urlpatterns = [

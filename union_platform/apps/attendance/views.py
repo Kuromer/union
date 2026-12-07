@@ -39,7 +39,7 @@ def _scoped_attendance_queryset(user):
             HRAssignment.objects.filter(hr_user=user, is_active=True).values_list("monitored_team_id", flat=True)
         )
         return qs.filter(user__team_id__in=monitored_ids)
-    if user.role in {User.Role.HEAD, User.Role.CONSULTANT}:
+    if user.role in {User.Role.HEAD, User.Role.CONSULTANT, User.Role.VICE}:
         return qs.filter(user__team_id=user.team_id) if user.team_id else qs.none()
     return qs.none()
 
@@ -100,6 +100,9 @@ class MeetingAttendanceBulkView(APIView):
             )
             if meeting.team_id and meeting.team_id not in monitored_ids:
                 raise PermissionDenied("يمكنك تسجيل حضور التيم الذي تراقبه فقط.")
+        elif request.user.role in {User.Role.HEAD, User.Role.CONSULTANT}:
+            if not request.user.team_id or meeting.team_id != request.user.team_id:
+                raise PermissionDenied("يمكنك تسجيل حضور اجتماعات تيمك فقط.")
 
         ser = BulkAttendanceSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
@@ -116,6 +119,8 @@ class MeetingAttendanceBulkView(APIView):
                     )
                 if request.user.role == User.Role.HR_MONITOR and target_user.team_id not in monitored_ids:
                     raise PermissionDenied("يمكنك تسجيل حضور أعضاء التيم الذي تراقبه فقط.")
+                if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT} and target_user.team_id != request.user.team_id:
+                    raise PermissionDenied("يمكنك تسجيل حضور أعضاء تيمك فقط.")
 
                 record, _ = AttendanceRecord.objects.update_or_create(
                     user=target_user,
@@ -159,6 +164,8 @@ class EventAttendanceBulkView(APIView):
                 target_user = get_object_or_404(User, pk=item["user"])
                 if request.user.role == User.Role.HR_MONITOR and target_user.team_id not in monitored_ids:
                     raise PermissionDenied("يمكنك تسجيل حضور أعضاء التيم الذي تراقبه فقط.")
+                if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT} and target_user.team_id != request.user.team_id:
+                    raise PermissionDenied("يمكنك تسجيل حضور أعضاء تيمك فقط.")
                 record, _ = AttendanceRecord.objects.update_or_create(
                     user=target_user,
                     event=event,
@@ -180,8 +187,8 @@ class UserAttendanceStatsView(APIView):
     required_permission = "attendance.view"
 
     def get(self, request, user_id):
-        target = get_object_or_404(User.objects.select_related("team"), pk=user_id)
-        if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT} and target.team_id != request.user.team_id:
+        target = get_object_or_404(User.objects.platform_users().select_related("team"), pk=user_id)
+        if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT, User.Role.VICE} and target.team_id != request.user.team_id:
             raise Http404()
         if request.user.role == User.Role.HR_MONITOR:
             monitored_ids = set(
@@ -215,7 +222,7 @@ class TeamAttendanceStatsView(APIView):
 
     def get(self, request, team_id):
         team = get_object_or_404(Team, pk=team_id)
-        if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT} and team.id != request.user.team_id:
+        if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT, User.Role.VICE} and team.id != request.user.team_id:
             raise Http404()
         if request.user.role == User.Role.HR_MONITOR:
             monitored_ids = set(
@@ -227,7 +234,7 @@ class TeamAttendanceStatsView(APIView):
         qs = AttendanceRecord.objects.filter(user__team=team)
         total = qs.count()
         present = qs.filter(status=AttendanceRecord.Status.PRESENT).count()
-        members = User.objects.filter(team=team, is_active=True)
+        members = User.objects.platform_users().filter(team=team, is_active=True)
         member_absences = []
         for m in members:
             unexcused = get_unexcused_count_since_reset(m)

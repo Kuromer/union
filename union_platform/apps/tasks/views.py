@@ -76,7 +76,9 @@ def _scoped_tasks_queryset(user):
         )
         return qs.filter(team_id__in=monitored_ids)
     if user.role == User.Role.MEMBER:
-        return qs.filter(assignments__assignee=user, is_archived=False).distinct()
+        if not user.team_id:
+            return qs.filter(assignments__assignee=user, is_archived=False).distinct()
+        return qs.filter(Q(team_id=user.team_id) | Q(assignments__assignee=user), is_archived=False).distinct()
     return qs.none()
 
 
@@ -146,7 +148,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
         with transaction.atomic():
             for uid in add_ids:
-                u = User.objects.filter(pk=uid).first()
+                u = User.objects.platform_users().filter(pk=uid).first()
                 if not u or not u.is_active or u.is_frozen:
                     return Response({"code": "VALIDATION_ERROR", "detail": "المستخدم غير متاح للإسناد."}, status=status.HTTP_400_BAD_REQUEST)
                 if request.user.role != User.Role.PRESIDENT and u.team_id != task.team_id:
@@ -222,7 +224,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             user.role == User.Role.PRESIDENT or task.team_id == user.team_id
         )
         can_rate_head = has_perm(user, "score.head.write") and (
-            user.role == User.Role.PRESIDENT or task.team_id == user.team_id
+            user.role in {User.Role.PRESIDENT, User.Role.HEAD_HR} or task.team_id == user.team_id
         )
         can_rate_hr = has_perm(user, "score.hr.write") and (
             user.role in {User.Role.PRESIDENT, User.Role.HEAD_HR} or task.team_id in monitored_ids
@@ -256,7 +258,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         evaluable_source = (
             [a.assignee for a in assignments]
             if assignments
-            else list(User.objects.filter(team_id=task.team_id, is_active=True).order_by("full_name"))
+            else list(User.objects.platform_users().filter(team_id=task.team_id, is_active=True).order_by("full_name"))
         )
         evaluable_members = [
             {"id": str(m.id), "full_name": m.full_name, "role": m.role}
@@ -366,7 +368,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         from apps.scoring.services import ensure_scoring_period_for_date
 
         user = request.user
-        if kind == "HEAD" and user.role != User.Role.PRESIDENT and task.team_id != user.team_id:
+        if kind == "HEAD" and user.role not in {User.Role.PRESIDENT, User.Role.HEAD_HR} and task.team_id != user.team_id:
             raise Http404()
         if kind == "HR" and user.role == User.Role.HR_MONITOR:
             monitored_ids = set(
@@ -394,7 +396,7 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                 member_id = rec.get("member")
                 raw_points = rec.get("points")
                 note = (rec.get("note") or "").strip()
-                member = User.objects.filter(pk=member_id, is_active=True).first()
+                member = User.objects.platform_users().filter(pk=member_id, is_active=True).first()
                 if not member:
                     return Response({"code": "NOT_FOUND", "detail": "العضو غير موجود."}, status=status.HTTP_404_NOT_FOUND)
                 if member.pk == user.pk:

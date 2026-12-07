@@ -41,7 +41,7 @@ class ResetPasswordSerializer(serializers.Serializer):
 
 
 class FreezeUserSerializer(serializers.Serializer):
-    reason = serializers.CharField(min_length=3, max_length=500)
+    reason = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
 
 
 class MeSerializer(serializers.ModelSerializer):
@@ -224,6 +224,27 @@ class UserHRSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "full_name",
+            "role",
+            "role_display",
+            "team",
+            "team_code",
+            "team_name",
+            "is_active",
+            "is_frozen",
+        ]
+
+
+class UserHeadHRSerializer(serializers.ModelSerializer):
+    role_display = serializers.CharField(source="get_role_display", read_only=True)
+    team_code = serializers.CharField(source="team.code", read_only=True, default=None)
+    team_name = serializers.CharField(source="team.name", read_only=True, default=None)
+
+    class Meta:
+        model = User
+        fields = [
+            "id",
+            "full_name",
+            "phone",
             "role",
             "role_display",
             "team",

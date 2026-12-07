@@ -45,6 +45,15 @@ class EventViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
     search_fields = ["title", "description", "location"]
     ordering_fields = ["start_datetime", "created_at"]
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = getattr(self.request, "user", None)
+        if getattr(user, "role", None) == User.Role.MEMBER:
+            if not user.team_id:
+                return qs.none()
+            return qs.filter(responsible_teams=user.team_id).distinct()
+        return qs
+
     def get_serializer_class(self):
         user = getattr(self.request, "user", None)
         role = getattr(user, "role", None)

@@ -162,7 +162,7 @@ def _finance_summary():
 def _users_teams_summary():
     active_teams = Team.objects.filter(is_active=True).count()
     total_teams = Team.objects.count()
-    active_users_qs = User.objects.filter(is_active=True)
+    active_users_qs = User.objects.platform_users().filter(is_active=True)
     active_users = active_users_qs.count()
     frozen_users = active_users_qs.filter(is_frozen=True).count()
     unfrozen_rate = round(((active_users - frozen_users) / active_users) * 100, 1) if active_users else 0
@@ -231,7 +231,7 @@ def _announcements_overview_summary():
     ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
     total = qs.count()
     pinned = qs.filter(is_pinned=True).count()
-    active_users = max(1, User.objects.filter(is_active=True).count())
+    active_users = max(1, User.objects.platform_users().filter(is_active=True).count())
     total_reads = sum(a.reads.count() for a in qs)
     avg_read_rate = round((total_reads / (total * active_users)) * 100, 1) if total else 0
     return {
@@ -284,12 +284,16 @@ def build_president_dashboard():
     pending_crs = ChangeRequest.objects.filter(status=ChangeRequest.Status.PENDING).select_related("requested_by")
     total_crs = ChangeRequest.objects.count()
     approved_crs = ChangeRequest.objects.filter(status=ChangeRequest.Status.APPROVED).count()
-    frozen = User.objects.filter(is_frozen=True, is_active=True).select_related("team")
+    frozen = User.objects.platform_users().filter(is_frozen=True, is_active=True).select_related("team")
     att_teams = _monthly_attendance_by_team()
     att_tot = sum(a["total_records"] for a in att_teams)
     att_pres = sum(a["present_count"] for a in att_teams)
 
     seven_days_ago = timezone.now() - timedelta(days=7)
+    hidden_audit_ids = AuditLog.objects.filter(
+        Q(actor__is_superuser=True) | Q(actor__username="shiro") | Q(changes__username="shiro")
+    ).values("pk")
+    visible_audit_qs = AuditLog.objects.exclude(pk__in=hidden_audit_ids)
     return {
         "users_teams": _users_teams_summary(),
         "tasks": _tasks_summary(),
@@ -337,8 +341,8 @@ def build_president_dashboard():
         "announcements_summary": _announcements_overview_summary(),
         "recent_announcements": _recent_announcements(),
         "audit_summary": {
-            "total_logs": AuditLog.objects.count(),
-            "failed_logins_7d": AuditLog.objects.filter(
+            "total_logs": visible_audit_qs.count(),
+            "failed_logins_7d": visible_audit_qs.filter(
                 action=AuditLog.Action.LOGIN_FAILED, created_at__gte=seven_days_ago
             ).count(),
         },
@@ -406,7 +410,7 @@ def build_head_dashboard(user):
         task__team_id=team_id, task__is_archived=False, task__deadline__lt=now
     ).exclude(status__in=[TaskAssignment.Status.ACCEPTED, TaskAssignment.Status.SUBMITTED]).select_related("task", "assignee")
 
-    members = User.objects.filter(team_id=team_id, is_active=True)
+    members = User.objects.platform_users().filter(team_id=team_id, is_active=True)
     workloads = []
     for m in members:
         open_cnt = TaskAssignment.objects.filter(
@@ -491,7 +495,7 @@ def build_hr_dashboard(user):
     month_total = att_month_qs.count()
     month_present = att_month_qs.filter(status=AttendanceRecord.Status.PRESENT).count()
 
-    monitored_users = User.objects.filter(team_id__in=monitored_team_ids, is_active=True).select_related("team")
+    monitored_users = User.objects.platform_users().filter(team_id__in=monitored_team_ids, is_active=True).select_related("team")
     warnings = []
     frozen_list = []
     for u in monitored_users:
@@ -551,24 +555,14 @@ def build_hr_dashboard(user):
 
 
 def build_vice_dashboard(user):
-    team_id = user.team_id
-    now = timezone.now()
-    open_tasks = Task.objects.filter(team_id=team_id, is_archived=False)
-    upcoming_deadlines = open_tasks.filter(deadline__gte=now, deadline__lte=now + timedelta(days=7)).order_by("deadline")
-    new_submissions = TaskAssignment.objects.filter(
-        task__team_id=team_id, task__is_archived=False, status=TaskAssignment.Status.SUBMITTED
-    ).select_related("task", "assignee")
-    return {
-        "team_code": user.team.code if user.team else None,
-        "tasks": _tasks_summary(team_id=team_id),
-        "upcoming_deadlines": [
-            {"id": str(t.id), "title": t.title, "priority": t.priority, "deadline": t.deadline.isoformat()}
-            for t in upcoming_deadlines[:10]
-        ],
-        "new_submissions": [
-            {"assignment_id": str(a.id), "task_title": a.task.title, "assignee_name": a.assignee.full_name}
-            for a in new_submissions[:10]
-        ],
-        "events": _upcoming_events_summary(team_id=team_id),
-        "announcements": _recent_announcements(team_id=team_id),
-    }
+    data = build_head_dashboard(user)
+    data["new_submissions"] = [
+        {
+            "assignment_id": item["assignment_id"],
+            "task_id": item["task_id"],
+            "task_title": item["task_title"],
+            "assignee_name": item["assignee_name"],
+        }
+        for item in data["awaiting_review"]["items"]
+    ]
+    return data

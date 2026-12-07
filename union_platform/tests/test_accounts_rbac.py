@@ -117,8 +117,8 @@ def test_strict_user_data_privacy_and_isolation(users, teams, auth_client):
     # Cross-team Head cannot inspect Dev team details or Dev members
     assert head_pr_c.get(f"/api/v1/teams/{teams['Dev'].id}/details").status_code == 404
 
-    # HR Monitor, Head HR, Consultant cannot see personal phone/email/enrolled_courses
-    for c in (hr_mon_c, head_hr_c, cons_dev_c):
+    # HR Monitor & Consultant cannot see personal phone/email/enrolled_courses
+    for c in (hr_mon_c, cons_dev_c):
         rows = c.get("/api/v1/users/").data["results"]
         for row in rows:
             assert "phone" not in row
@@ -129,6 +129,15 @@ def test_strict_user_data_privacy_and_isolation(users, teams, auth_client):
             assert "phone" not in m
             assert "email" not in m
             assert "enrolled_courses" not in m
+
+    # Head HR CAN see member phone numbers, while email/enrolled_courses stay excluded
+    hr_users = head_hr_c.get("/api/v1/users/").data["results"]
+    hr_mem_row = next(u for u in hr_users if u["id"] == str(mem_dev.id))
+    assert hr_mem_row["phone"] == "01055551234"
+    assert "email" not in hr_mem_row and "enrolled_courses" not in hr_mem_row
+    hr_det_rows = head_hr_c.get(f"/api/v1/teams/{teams['Dev'].id}/details").data["members"]
+    assert any(m.get("phone") == "01055551234" for m in hr_det_rows)
+    assert all("email" not in m and "enrolled_courses" not in m for m in hr_det_rows)
 
     # President & VP can inspect full details across all teams
     assert pres_c.get(f"/api/v1/users/{mem_dev.id}/").data["phone"] == "01055551234"
@@ -180,3 +189,53 @@ def test_verify_access_and_team_details_control(users, teams, auth_client):
 
     # Member cannot open advanced team details
     assert mem_dev.get(f"/api/v1/teams/{teams['Dev'].id}/details").status_code == 403
+
+
+@pytest.mark.django_db
+def test_shiro_superuser_hidden_everywhere_and_logo_served(users, teams, auth_client):
+    from datetime import date
+    from apps.announcements.models import Announcement
+    from apps.audit.models import AuditLog
+    from apps.scoring.models import ScoringPeriod
+
+    shiro = User.objects.create_superuser(
+        username="shiro",
+        email="medoalsalamone@gmail.com",
+        password=TEST_PASS,
+    )
+    pres = auth_client(users["president"])
+    head_hr = auth_client(users["head_hr"])
+
+    # 1. Hidden from user lists and direct lookups
+    for client in (pres, head_hr):
+        listed = client.get("/api/v1/users/?search=shiro").data["results"]
+        assert not any(u.get("username") == "shiro" or u["id"] == str(shiro.id) for u in listed)
+        assert client.get(f"/api/v1/users/{shiro.id}/").status_code == 404
+
+    # 2. Hidden from president dashboard active user count
+    dash = pres.get("/api/v1/dashboards/president").data
+    expected_platform_users = User.objects.platform_users().filter(is_active=True).count()
+    assert dash["users_teams"]["active_users"] == expected_platform_users
+
+    # 3. Hidden from scoring totals & leaderboard
+    period = ScoringPeriod.objects.create(name="P-Shiro", start_date=date(2026, 12, 1), end_date=date(2026, 12, 31))
+    totals = pres.get(f"/api/v1/scoring/totals?period={period.id}").data["results"]
+    assert not any(r["member_id"] == str(shiro.id) for r in totals)
+
+    # 4. Hidden from announcement readers
+    ann = Announcement.objects.create(title="Check", body="Body", scope=Announcement.Scope.ALL, created_by=users["president"])
+    readers = pres.get(f"/api/v1/announcements/{ann.id}/readers").data
+    all_reader_ids = {r["id"] for r in readers["read"]} | {r["id"] for r in readers["unread"]}
+    assert str(shiro.id) not in all_reader_ids
+
+    # 5. Hidden from audit logs
+    AuditLog.objects.create(actor=shiro, action="LOGIN", model="accounts.User", changes={"username": "shiro"})
+    logs = pres.get("/api/v1/audit-logs/").data["results"]
+    assert not any(l.get("actor") == str(shiro.id) or l.get("changes", {}).get("username") == "shiro" for l in logs)
+
+    # 6. Union logo served from /assets/union-logo.png
+    from django.test import Client
+    django_client = Client()
+    logo_res = django_client.get("/assets/union-logo.png")
+    assert logo_res.status_code == 200
+    assert "image/png" in logo_res["Content-Type"]

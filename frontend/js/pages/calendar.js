@@ -1,25 +1,28 @@
 import { apiRequest } from "../api.js";
-import { can } from "../auth.js";
+import { authState } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
 import { badge, emptyState, esc, fmtDateTime, loadingBox } from "../ui.js";
 
 export async function renderCalendarPage(container) {
-  const canViewAll = can("task.view_all") || can("meeting.view");
+  const user = authState.user;
+  const canFilterTeams = ["PRESIDENT", "VICE_PRESIDENT", "HEAD_HR", "HR_MONITOR"].includes(user?.role);
   const now = new Date();
   let curYear = now.getFullYear();
-  let curMonth = now.getMonth(); // 0-indexed
+  let curMonth = now.getMonth();
   let filterTeam = "";
   let selectedTypes = new Set(["task", "meeting", "event"]);
   let teams = [];
   let items = [];
 
   container.innerHTML = loadingBox();
-  try {
-    const tRes = await apiRequest("/teams/").catch(() => ({ results: [] }));
-    teams = tRes.results || [];
-  } catch {
-    teams = [];
+  if (canFilterTeams) {
+    try {
+      const tRes = await apiRequest("/teams/").catch(() => ({ results: [] }));
+      teams = tRes.results || [];
+    } catch {
+      teams = [];
+    }
   }
 
   async function loadMonth() {
@@ -48,16 +51,13 @@ export async function renderCalendarPage(container) {
   }
 
   function render() {
-    const monthLabel = new Date(curYear, curMonth, 1).toLocaleDateString("ar-EG", {
-      month: "long",
-      year: "numeric",
-    });
+    const monthLabel = new Date(curYear, curMonth, 1).toLocaleDateString("ar-EG", { month: "long", year: "numeric" });
 
     container.innerHTML = `
       <div class="stack-lg">
         <div class="page-header">
           <div class="page-title-wrap">
-            <div class="page-icon" style="background:rgba(91,70,196,0.12);color:var(--brand-violet)">${icon("calendar", 20)}</div>
+            <div class="page-icon">${icon("calendar", 20)}</div>
             <div>
               <h1 class="page-title">التقويم الموحد</h1>
               <div class="page-subtitle">مواعيد تسليم المهام والاجتماعات والفعاليات على مستوى التيمات والاتحاد</div>
@@ -74,28 +74,20 @@ export async function renderCalendarPage(container) {
           <div class="row-between" style="flex-wrap:wrap;gap:12px">
             <div class="row" style="gap:14px;flex-wrap:wrap">
               <label style="display:flex;align-items:center;gap:6px;font-size:13.5px;cursor:pointer">
-                <input type="checkbox" class="cal-type-cb" value="task" ${selectedTypes.has("task") ? "checked" : ""} />
-                <span>المهام (Deadline)</span>
+                <input type="checkbox" class="cal-type-cb" value="task" ${selectedTypes.has("task") ? "checked" : ""} /><span>المهام (Deadline)</span>
               </label>
               <label style="display:flex;align-items:center;gap:6px;font-size:13.5px;cursor:pointer">
-                <input type="checkbox" class="cal-type-cb" value="meeting" ${selectedTypes.has("meeting") ? "checked" : ""} />
-                <span>الاجتماعات</span>
+                <input type="checkbox" class="cal-type-cb" value="meeting" ${selectedTypes.has("meeting") ? "checked" : ""} /><span>الاجتماعات</span>
               </label>
               <label style="display:flex;align-items:center;gap:6px;font-size:13.5px;cursor:pointer">
-                <input type="checkbox" class="cal-type-cb" value="event" ${selectedTypes.has("event") ? "checked" : ""} />
-                <span>الفعاليات</span>
+                <input type="checkbox" class="cal-type-cb" value="event" ${selectedTypes.has("event") ? "checked" : ""} /><span>الفعاليات</span>
               </label>
             </div>
             ${
-              canViewAll && teams.length > 1
+              canFilterTeams && teams.length > 1
                 ? `<select class="select" id="cal-team" style="max-width:220px">
                     <option value="">كل التيمات والاتحاد</option>
-                    ${teams
-                      .map(
-                        (t) =>
-                          `<option value="${esc(t.id)}" ${String(t.id) === String(filterTeam) ? "selected" : ""}>${esc(t.name)} (${esc(t.code)})</option>`
-                      )
-                      .join("")}
+                    ${teams.map((t) => `<option value="${esc(t.id)}" ${String(t.id) === String(filterTeam) ? "selected" : ""}>${esc(t.name)} (${esc(t.code)})</option>`).join("")}
                   </select>`
                 : ""
             }
@@ -109,17 +101,14 @@ export async function renderCalendarPage(container) {
                 ${items
                   .map((it) => {
                     const link = targetLink(it);
-                    const teamTags = (it.teams || []).map((tc) => badge(esc(tc), "cyan")).join(" ");
                     return `
                       <div class="card" style="padding:14px 18px">
                         <div class="row-between" style="flex-wrap:wrap;gap:10px">
                           <div style="min-width:0;flex:1">
                             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                               ${typeBadge(it.type)}
-                              <a href="${esc(link)}" data-link="${esc(link)}" style="font-weight:800;font-size:15px;color:var(--text-main)">
-                                ${esc(it.title)}
-                              </a>
-                              ${it.scope_label ? badge(esc(it.scope_label), "violet") : teamTags}
+                              <a href="${esc(link)}" data-link="${esc(link)}" style="font-weight:800;font-size:15px;color:var(--text-main)">${esc(it.title)}</a>
+                              ${it.scope_label ? badge(esc(it.scope_label), "violet") : ""}
                               ${it.is_overdue ? badge("متأخر", "orange") : ""}
                             </div>
                             <div style="font-size:12.5px;color:var(--text-muted);margin-top:6px">

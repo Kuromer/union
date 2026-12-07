@@ -10,6 +10,10 @@ export function can(perm) {
   return Boolean(scope && scope !== "NONE");
 }
 
+export function canAny(...perms) {
+  return perms.some((p) => can(p));
+}
+
 export async function refreshMe() {
   const { access } = getTokens();
   if (!access) {

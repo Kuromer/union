@@ -25,10 +25,7 @@ def seed_default_rbac():
                     permission=perm_obj,
                     defaults={"scope": scope},
                 )
-                if not created and role == User.Role.PRESIDENT and rp.scope == NONE and scope != NONE:
-                    rp.scope = scope
-                    rp.save(update_fields=["scope", "updated_at"])
-                elif not created and role == User.Role.MEMBER and code == "user.view" and rp.scope != scope:
+                if not created and rp.scope != scope:
                     rp.scope = scope
                     rp.save(update_fields=["scope", "updated_at"])
     except (OperationalError, ProgrammingError):
@@ -117,6 +114,11 @@ def has_perm(user, perm_code: str, obj=None) -> bool:
             return False
         if hasattr(obj, "responsible_teams"):
             return obj.responsible_teams.filter(pk=user.team_id).exists()
+        if perm_code == "meeting.view" and getattr(obj, "type", None) == "GENERAL":
+            return True
+        if perm_code == "meeting.view" and hasattr(obj, "invited"):
+            if obj.invited.filter(pk=user.pk).exists():
+                return True
         return _obj_team_id(obj) == user.team_id
     if scope == "MONITORED_TEAM":
         from apps.accounts.models import HRAssignment

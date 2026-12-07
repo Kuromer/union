@@ -1,8 +1,9 @@
 from django.core.cache import cache
 from django.db.models import Q
+from django.http import Http404
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import AuthenticationFailed, Throttled
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, Throttled
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
@@ -25,6 +26,7 @@ from .serializers import (
     UserCreateSerializer,
     UserFullSerializer,
     UserHRSerializer,
+    UserHeadHRSerializer,
     UserMemberSerializer,
     UserTeamLeaderSerializer,
 )
@@ -223,7 +225,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        qs = super().get_queryset().filter(is_superuser=False)
+        qs = User.objects.platform_users().select_related("team", "frozen_by")
         if user.role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
             return qs
         if user.role in {User.Role.HEAD, User.Role.VICE}:
@@ -233,7 +235,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         if user.role == User.Role.CONSULTANT:
             if not user.team_id:
                 return qs.none()
-            return qs.filter(team_id=user.team_id, is_active=True)
+            return qs.filter(team_id=user.team_id)
         if user.role == User.Role.HR_MONITOR:
             monitored_ids = list(
                 HRAssignment.objects.filter(hr_user=user, is_active=True).values_list(
@@ -253,9 +255,128 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             return UserFullSerializer
         if role in {User.Role.HEAD, User.Role.VICE}:
             return UserTeamLeaderSerializer
-        if role in {User.Role.HR_MONITOR, User.Role.HEAD_HR}:
+        if role == User.Role.HEAD_HR:
+            return UserHeadHRSerializer
+        if role == User.Role.HR_MONITOR:
             return UserHRSerializer
         return UserMemberSerializer
+
+    def _assert_manageable_target(self, actor, target, *, new_role=None, new_team_id=None):
+        if actor.role == User.Role.PRESIDENT:
+            return
+        privileged_for_hr = {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.CONSULTANT}
+        privileged_for_team = {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.CONSULTANT, User.Role.HEAD_HR}
+        if actor.role == User.Role.HEAD_HR:
+            if (target and target.role in privileged_for_hr) or (new_role in privileged_for_hr):
+                raise PermissionDenied("هيد الـ HR لا يمتلك صلاحية على الاستشاريين أو رئيس الاتحاد أو نائبه.")
+            return
+        if actor.role in {User.Role.CONSULTANT, User.Role.HEAD}:
+            if target and target.team_id != actor.team_id:
+                raise Http404()
+            if (target and target.role in privileged_for_team) or (new_role in privileged_for_team):
+                raise PermissionDenied("غير مسموح بالتعديل على هذا الدور.")
+            if new_team_id is not None and str(new_team_id) != str(actor.team_id):
+                raise PermissionDenied("نقل الأعضاء خارج التيم متاح لرئيس الاتحاد فقط.")
+            if actor.role == User.Role.HEAD and new_role == User.Role.HEAD and (not target or target.role != User.Role.HEAD):
+                raise PermissionDenied("ترقية عضو إلى Head تتم عبر رئيس الاتحاد أو الاستشاري.")
+            return
+        raise PermissionDenied("ليس لديك صلاحية لإدارة هذا الحساب.")
+
+    def create(self, request, *args, **kwargs):
+        from apps.audit.models import ChangeRequest
+        from apps.audit.serializers import ChangeRequestSerializer
+        from apps.audit.services import submit_change_request
+
+        actor = request.user
+        serializer = UserCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        v = serializer.validated_data
+        req_role = v.get("role", User.Role.MEMBER)
+        req_team = v.get("team")
+        self._assert_manageable_target(
+            actor,
+            None,
+            new_role=req_role,
+            new_team_id=req_team.id if req_team else None,
+        )
+
+        if actor.role == User.Role.HEAD_HR:
+            payload = {
+                "username": v["username"],
+                "email": v["email"],
+                "password": request.data.get("password", ""),
+                "full_name": v["full_name"],
+                "phone": v.get("phone", ""),
+                "role": req_role,
+                "team": str(req_team.id) if req_team else None,
+            }
+            cr = submit_change_request(
+                actor=actor,
+                action=ChangeRequest.Action.CREATE,
+                target_model="accounts.User",
+                payload=payload,
+                reason=(request.data.get("reason") or "").strip(),
+            )
+            return Response(
+                {
+                    "pending_approval": True,
+                    "detail": "تم إرسال طلب إضافة العضو إلى رئيس الاتحاد للموافقة قبل التنفيذ.",
+                    "change_request": ChangeRequestSerializer(cr).data,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        self.perform_create(serializer)
+        headers = self.get_success_headers(serializer.data)
+        return Response(UserFullSerializer(serializer.instance).data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def update(self, request, *args, **kwargs):
+        from apps.audit.models import ChangeRequest
+        from apps.audit.serializers import ChangeRequestSerializer
+        from apps.audit.services import submit_change_request
+
+        partial = kwargs.pop("partial", False)
+        target = self.get_object()
+        actor = request.user
+        serializer = UserAdminUpdateSerializer(target, data=request.data, partial=partial, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        v = serializer.validated_data
+        new_team = v.get("team", target.team)
+        self._assert_manageable_target(
+            actor,
+            target,
+            new_role=v.get("role"),
+            new_team_id=new_team.id if new_team else None,
+        )
+
+        if actor.role == User.Role.HEAD_HR or (actor.role == User.Role.HEAD and v.get("is_active") is False):
+            payload = {}
+            for key in ("full_name", "email", "phone", "role", "is_active"):
+                if key in v:
+                    payload[key] = v[key]
+            if "team" in v:
+                payload["team"] = str(v["team"].id) if v["team"] else None
+            cr = submit_change_request(
+                actor=actor,
+                action=ChangeRequest.Action.UPDATE,
+                target_model="accounts.User",
+                target_object_id=target.pk,
+                payload=payload,
+                base_updated_at=target.updated_at,
+                reason=(request.data.get("reason") or "").strip(),
+            )
+            return Response(
+                {
+                    "pending_approval": True,
+                    "detail": "تم إرسال طلب التعديل إلى رئيس الاتحاد للموافقة قبل التنفيذ.",
+                    "change_request": ChangeRequestSerializer(cr).data,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        self.perform_update(serializer)
+        out_cls = UserFullSerializer if actor.role == User.Role.PRESIDENT else UserHRSerializer
+        return Response(out_cls(target).data)
 
     def perform_update(self, serializer):
         from apps.audit.services import log_action
@@ -283,26 +404,82 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"])
     def freeze(self, request, pk=None):
+        from apps.audit.models import ChangeRequest
+        from apps.audit.serializers import ChangeRequestSerializer
+        from apps.audit.services import submit_change_request
+
         target = self.get_object()
         if target.pk == request.user.pk:
             return Response(
                 {"code": "VALIDATION_ERROR", "detail": "لا يمكنك تجميد حسابك الشخصي."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        self._assert_manageable_target(request.user, target)
         serializer = FreezeUserSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        freeze_user(target, reason=serializer.validated_data["reason"], by=request.user)
-        return Response(UserFullSerializer(target).data)
+        reason = (serializer.validated_data.get("reason") or "").strip()
+
+        if request.user.role in {User.Role.HEAD_HR, User.Role.HEAD}:
+            cr = submit_change_request(
+                actor=request.user,
+                action=ChangeRequest.Action.UPDATE,
+                target_model="accounts.User",
+                target_object_id=target.pk,
+                payload={"operation": "freeze", "reason": reason},
+                base_updated_at=target.updated_at,
+                reason=reason,
+            )
+            return Response(
+                {
+                    "pending_approval": True,
+                    "detail": "تم إرسال طلب التجميد إلى رئيس الاتحاد للموافقة قبل التنفيذ.",
+                    "change_request": ChangeRequestSerializer(cr).data,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        freeze_user(target, reason=reason, by=request.user)
+        out_cls = UserFullSerializer if request.user.role == User.Role.PRESIDENT else UserHRSerializer
+        return Response(out_cls(target).data)
 
     @action(detail=True, methods=["post"])
     def unfreeze(self, request, pk=None):
+        from apps.audit.models import ChangeRequest
+        from apps.audit.serializers import ChangeRequestSerializer
+        from apps.audit.services import submit_change_request
+
         target = self.get_object()
+        self._assert_manageable_target(request.user, target)
+        if request.user.role == User.Role.HEAD:
+            raise PermissionDenied("فك التجميد يتم عن طريق رئيس الاتحاد أو الاستشاري.")
+        if request.user.role == User.Role.HEAD_HR:
+            cr = submit_change_request(
+                actor=request.user,
+                action=ChangeRequest.Action.UPDATE,
+                target_model="accounts.User",
+                target_object_id=target.pk,
+                payload={"operation": "unfreeze"},
+                base_updated_at=target.updated_at,
+                reason=(request.data.get("reason") or "").strip(),
+            )
+            return Response(
+                {
+                    "pending_approval": True,
+                    "detail": "تم إرسال طلب فك التجميد إلى رئيس الاتحاد للموافقة قبل التنفيذ.",
+                    "change_request": ChangeRequestSerializer(cr).data,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
         unfreeze_user(target, by=request.user)
-        return Response(UserFullSerializer(target).data)
+        out_cls = UserFullSerializer if request.user.role == User.Role.PRESIDENT else UserHRSerializer
+        return Response(out_cls(target).data)
 
     @action(detail=True, methods=["post"])
     def deactivate(self, request, pk=None):
-        from apps.audit.services import log_action
+        from apps.audit.models import ChangeRequest
+        from apps.audit.serializers import ChangeRequestSerializer
+        from apps.audit.services import log_action, submit_change_request
         from .services import blacklist_user_tokens
 
         target = self.get_object()
@@ -311,6 +488,27 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                 {"code": "VALIDATION_ERROR", "detail": "لا يمكنك تعطيل حسابك الشخصي."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        self._assert_manageable_target(request.user, target)
+
+        if request.user.role in {User.Role.HEAD_HR, User.Role.HEAD}:
+            cr = submit_change_request(
+                actor=request.user,
+                action=ChangeRequest.Action.DELETE,
+                target_model="accounts.User",
+                target_object_id=target.pk,
+                payload={"operation": "deactivate"},
+                base_updated_at=target.updated_at,
+                reason=(request.data.get("reason") or "").strip(),
+            )
+            return Response(
+                {
+                    "pending_approval": True,
+                    "detail": "تم إرسال طلب الحذف/التعطيل إلى رئيس الاتحاد للموافقة قبل التنفيذ.",
+                    "change_request": ChangeRequestSerializer(cr).data,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
         target.is_active = False
         target.save(update_fields=["is_active", "updated_at"])
         blacklist_user_tokens(target)
@@ -322,13 +520,17 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             changes={"is_active": {"old": True, "new": False}},
             request=request,
         )
-        return Response(UserFullSerializer(target).data)
+        out_cls = UserFullSerializer if request.user.role == User.Role.PRESIDENT else UserHRSerializer
+        return Response(out_cls(target).data)
 
     @action(detail=True, methods=["post"], url_path="reset-password")
     def reset_password(self, request, pk=None):
         from apps.audit.services import log_action
 
         target = self.get_object()
+        if request.user.role not in {User.Role.PRESIDENT, User.Role.CONSULTANT}:
+            raise PermissionDenied("إعادة تعيين كلمة المرور المباشرة متاحة لرئيس الاتحاد والاستشاري فقط.")
+        self._assert_manageable_target(request.user, target)
         serializer = ResetPasswordSerializer(
             data=request.data, context={"target_user": target}
         )
