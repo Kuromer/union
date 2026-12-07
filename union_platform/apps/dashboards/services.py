@@ -4,9 +4,9 @@ from django.conf import settings
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from apps.accounts.models import HRAssignment, User
-from apps.announcements.models import Announcement
+from apps.announcements.models import Announcement, AnnouncementRead
 from apps.attendance.models import AttendanceRecord
-from apps.attendance.services import get_unexcused_count_since_reset
+from apps.attendance.services import get_unexcused_count_since_reset, get_unexcused_counts_map
 from apps.audit.models import ChangeRequest
 from apps.events.models import Event
 from apps.finance.models import Transaction
@@ -37,9 +37,11 @@ def _tasks_summary(team_id=None):
 
     overdue_by_team = []
     if not team_id:
+        overdue_map = dict(overdue_qs.values_list("team_id").annotate(c=Count("id")))
         for team in Team.objects.filter(is_active=True):
-            cnt = overdue_qs.filter(team=team).count()
-            overdue_by_team.append({"team_id": str(team.id), "team_code": team.code, "overdue_count": cnt})
+            overdue_by_team.append(
+                {"team_id": str(team.id), "team_code": team.code, "overdue_count": overdue_map.get(team.id, 0)}
+            )
 
     total_assigns = a_qs.count()
     accepted_assigns = status_counts.get(TaskAssignment.Status.ACCEPTED, 0)
@@ -93,11 +95,23 @@ def _team_performance_summary():
 def _monthly_attendance_by_team():
     today = timezone.localdate()
     month_start = today.replace(day=1)
+    grouped = (
+        AttendanceRecord.objects.filter(recorded_at__date__gte=month_start, user__team_id__isnull=False)
+        .values("user__team_id", "status")
+        .annotate(c=Count("id"))
+    )
+    totals_by_team = {}
+    present_by_team = {}
+    for row in grouped:
+        tid = row["user__team_id"]
+        totals_by_team[tid] = totals_by_team.get(tid, 0) + row["c"]
+        if row["status"] == AttendanceRecord.Status.PRESENT:
+            present_by_team[tid] = present_by_team.get(tid, 0) + row["c"]
+
     rows = []
     for team in Team.objects.filter(is_active=True):
-        qs = AttendanceRecord.objects.filter(user__team=team, recorded_at__date__gte=month_start)
-        total = qs.count()
-        present = qs.filter(status=AttendanceRecord.Status.PRESENT).count()
+        total = totals_by_team.get(team.id, 0)
+        present = present_by_team.get(team.id, 0)
         rows.append(
             {
                 "team_id": str(team.id),
@@ -115,10 +129,14 @@ def _upcoming_events_summary(team_id=None):
     qs = Event.objects.exclude(status=Event.Status.CANCELLED).filter(end_datetime__gte=now).order_by("start_datetime")
     if team_id:
         qs = qs.filter(responsible_teams__id=team_id).distinct()
+    qs = qs.annotate(
+        cl_total=Count("checklist_items", distinct=True),
+        cl_done=Count("checklist_items", filter=Q(checklist_items__is_done=True), distinct=True),
+    )
     result = []
     for ev in qs[:5]:
-        cl_total = ev.checklist_items.count()
-        cl_done = ev.checklist_items.filter(is_done=True).count()
+        cl_total = ev.cl_total
+        cl_done = ev.cl_done
         result.append(
             {
                 "id": str(ev.id),
@@ -232,7 +250,7 @@ def _announcements_overview_summary():
     total = qs.count()
     pinned = qs.filter(is_pinned=True).count()
     active_users = max(1, User.objects.platform_users().filter(is_active=True).count())
-    total_reads = sum(a.reads.count() for a in qs)
+    total_reads = AnnouncementRead.objects.filter(announcement__in=qs).count()
     avg_read_rate = round((total_reads / (total * active_users)) * 100, 1) if total else 0
     return {
         "total_announcements": total,
@@ -264,6 +282,7 @@ def _recent_announcements(team_id=None):
     ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
     if team_id:
         qs = qs.filter(Q(scope=Announcement.Scope.ALL) | Q(teams__id=team_id)).distinct()
+    qs = qs.annotate(reads_total=Count("reads", distinct=True))
     return [
         {
             "id": str(a.id),
@@ -271,7 +290,7 @@ def _recent_announcements(team_id=None):
             "priority": a.priority,
             "is_pinned": a.is_pinned,
             "scope": a.scope,
-            "reads_count": a.reads.count(),
+            "reads_count": a.reads_total,
             "created_at": a.created_at.isoformat(),
         }
         for a in qs[:5]
@@ -445,13 +464,17 @@ def build_head_dashboard(user):
         task__team_id=team_id, task__is_archived=False, task__deadline__lt=now
     ).exclude(status__in=[TaskAssignment.Status.ACCEPTED, TaskAssignment.Status.SUBMITTED]).select_related("task", "assignee")
 
-    members = User.objects.platform_users().filter(team_id=team_id, is_active=True)
-    workloads = []
-    for m in members:
-        open_cnt = TaskAssignment.objects.filter(
-            assignee=m, task__is_archived=False
-        ).exclude(status=TaskAssignment.Status.ACCEPTED).count()
-        workloads.append({"member_id": str(m.id), "full_name": m.full_name, "role": m.role, "open_tasks": open_cnt})
+    members = list(User.objects.platform_users().filter(team_id=team_id, is_active=True))
+    open_map = dict(
+        TaskAssignment.objects.filter(assignee__team_id=team_id, task__is_archived=False)
+        .exclude(status=TaskAssignment.Status.ACCEPTED)
+        .values_list("assignee_id")
+        .annotate(c=Count("id"))
+    )
+    workloads = [
+        {"member_id": str(m.id), "full_name": m.full_name, "role": m.role, "open_tasks": open_map.get(m.id, 0)}
+        for m in members
+    ]
 
     upcoming_deadlines = Task.objects.filter(
         team_id=team_id, is_archived=False, deadline__gte=now, deadline__lte=now + timedelta(days=7)
@@ -465,10 +488,10 @@ def build_head_dashboard(user):
     unscored_count = 0
     scored_count = 0
     if period:
-        scorable_members = members.exclude(pk=user.pk)
+        scorable_ids = {m.pk for m in members if m.pk != user.pk}
         scored_ids = set(HeadScore.objects.filter(period=period, member__team_id=team_id).values_list("member_id", flat=True))
-        scored_count = scorable_members.filter(id__in=scored_ids).count()
-        unscored_count = scorable_members.exclude(id__in=scored_ids).count()
+        scored_count = len(scorable_ids & scored_ids)
+        unscored_count = len(scorable_ids - scored_ids)
 
     return {
         "team_code": user.team.code if user.team else None,
@@ -530,19 +553,22 @@ def build_hr_dashboard(user):
     month_total = att_month_qs.count()
     month_present = att_month_qs.filter(status=AttendanceRecord.Status.PRESENT).count()
 
-    monitored_users = User.objects.platform_users().filter(team_id__in=monitored_team_ids, is_active=True).select_related("team")
+    monitored_users = list(
+        User.objects.platform_users().filter(team_id__in=monitored_team_ids, is_active=True).select_related("team")
+    )
+    unexcused_map = get_unexcused_counts_map(monitored_users)
     warnings = []
     frozen_list = []
     for u in monitored_users:
         if u.is_frozen:
             frozen_list.append({"id": str(u.id), "full_name": u.full_name, "team_code": u.team.code if u.team else None, "frozen_reason": u.frozen_reason})
-        elif get_unexcused_count_since_reset(u) == settings.UNEXCUSED_ABSENCE_WARNING_THRESHOLD:
+        elif unexcused_map.get(u.pk, 0) == settings.UNEXCUSED_ABSENCE_WARNING_THRESHOLD:
             warnings.append({"id": str(u.id), "full_name": u.full_name, "team_code": u.team.code if u.team else None})
 
     period = ScoringPeriod.objects.filter(status=ScoringPeriod.Status.OPEN).first()
     hr_done = 0
     head_submitted = 0
-    total_scorable = monitored_users.exclude(pk=user.pk).count()
+    total_scorable = sum(1 for u in monitored_users if u.pk != user.pk)
     if period:
         hr_done = HRScore.objects.filter(period=period, member__team_id__in=monitored_team_ids).count()
         head_submitted = HeadScore.objects.filter(

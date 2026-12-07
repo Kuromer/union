@@ -233,6 +233,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
     permission_map = {
         "list": "user.view",
         "retrieve": "user.view",
+        "courses": "user.view",
         "create": "user.create",
         "update": "user.edit",
         "partial_update": "user.edit",
@@ -375,7 +376,7 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
         if actor.role == User.Role.HEAD_HR or (actor.role == User.Role.HEAD and v.get("is_active") is False):
             payload = {}
-            for key in ("full_name", "email", "phone", "role", "is_active"):
+            for key in ("full_name", "email", "phone", "role", "is_active", "enrolled_courses"):
                 if key in v:
                     payload[key] = v[key]
             if "team" in v:
@@ -406,8 +407,10 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         from apps.audit.services import log_action
 
         target = serializer.instance
-        old_role = target.role
-        old_team = str(target.team_id) if target.team_id else None
+        db_prev = User.objects.filter(pk=target.pk).values("role", "team_id", "enrolled_courses").first() or {}
+        old_role = db_prev.get("role")
+        old_team = str(db_prev.get("team_id")) if db_prev.get("team_id") else None
+        old_courses = db_prev.get("enrolled_courses") or []
         updated = serializer.save()
         changes = {}
         if old_role != updated.role:
@@ -415,6 +418,8 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         new_team = str(updated.team_id) if updated.team_id else None
         if old_team != new_team:
             changes["team"] = {"old": old_team, "new": new_team}
+        if old_courses != (updated.enrolled_courses or []):
+            changes["enrolled_courses"] = {"old": len(old_courses), "new": len(updated.enrolled_courses or [])}
         if not changes:
             changes = {"updated": True}
         log_action(
@@ -546,6 +551,30 @@ class UserViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         )
         out_cls = UserFullSerializer if request.user.is_president_level else UserHRSerializer
         return Response(out_cls(target).data)
+
+    @action(detail=False, methods=["get"], url_path="courses")
+    def courses(self, request):
+        if not (request.user.is_president_level or request.user.role == User.Role.VICE_PRESIDENT):
+            raise PermissionDenied("قسم المواد الدراسية متاح لرئيس الاتحاد ونائب الرئيس والإدارة العليا فقط.")
+
+        users_qs = User.objects.platform_users().select_related("team", "frozen_by").order_by("full_name")
+        users_data = UserFullSerializer(users_qs, many=True).data
+
+        course_index = {}
+        for u in users_data:
+            for c in u.get("enrolled_courses") or []:
+                name = str(c.get("name") or "").strip() if isinstance(c, dict) else str(c).strip()
+                code = str(c.get("code") or "").strip() if isinstance(c, dict) else ""
+                hours = str(c.get("hours") or "").strip() if isinstance(c, dict) else ""
+                if not name:
+                    continue
+                key = f"{code.lower()}::{name.lower()}"
+                if key not in course_index:
+                    course_index[key] = {"key": key, "code": code, "name": name, "hours": hours, "users_count": 0}
+                course_index[key]["users_count"] += 1
+
+        courses_list = sorted(course_index.values(), key=lambda x: (x["name"], x["code"]))
+        return Response({"courses": courses_list, "users": users_data})
 
     @action(detail=True, methods=["post"], url_path="reset-password")
     def reset_password(self, request, pk=None):

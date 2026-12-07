@@ -1,4 +1,4 @@
-import { apiRequest } from "../api.js";
+import { apiRequest, fetchAllPages } from "../api.js";
 import { authState, can, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
@@ -43,9 +43,9 @@ export async function renderTasksPage(container) {
 
   try {
     const [teamsRes, evRes, usersRes] = await Promise.all([
-      apiRequest("/teams/").catch(() => ({ results: [] })),
-      apiRequest("/events/").catch(() => ({ results: [] })),
-      canViewUsers ? apiRequest("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+      fetchAllPages("/teams/").catch(() => ({ results: [] })),
+      fetchAllPages("/events/").catch(() => ({ results: [] })),
+      canViewUsers ? fetchAllPages("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
     ]);
     teams = teamsRes.results || [];
     events = evRes.results || [];

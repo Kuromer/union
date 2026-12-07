@@ -9,6 +9,7 @@ import { renderAnnouncementsPage } from "./pages/announcements.js";
 import { renderAuditLogsPage } from "./pages/auditLogs.js";
 import { renderCalendarPage } from "./pages/calendar.js";
 import { renderChangeRequestsPage } from "./pages/changeRequests.js";
+import { renderCoursesPage } from "./pages/courses.js";
 import { renderDashboardPage } from "./pages/dashboard.js";
 import { renderEventsPage } from "./pages/events.js";
 import { renderFinancePage } from "./pages/finance.js";
@@ -68,6 +69,7 @@ registerRoute("/meetings/:id", renderMeetingDetailPage, { requiredPermission: "m
 registerRoute("/events", renderEventsPage, { requiredPermission: "event.view" });
 registerRoute("/my-team", renderMyTeamPage, { requiredPermission: "team.view" });
 registerRoute("/users", renderUsersTeamsPage, { requiredPermission: "user.view" });
+registerRoute("/courses", renderCoursesPage, { requiredPermission: "user.view" });
 registerRoute("/teams/:id", renderTeamDetailPage, { requiredPermission: "team.view" });
 registerRoute("/scoring", renderScoringPage);
 registerRoute("/finance", renderFinancePage, { requiredPermission: "finance.view" });

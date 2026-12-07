@@ -1,4 +1,4 @@
-import { apiRequest } from "../api.js";
+import { apiRequest, fetchAllPages } from "../api.js";
 import { authState, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
@@ -31,7 +31,7 @@ export async function renderTeamDetailPage(container, params) {
       const q = selectedPeriod ? `?scoring_period=${encodeURIComponent(selectedPeriod)}` : "";
       const [det, uRes] = await Promise.all([
         apiRequest(`/teams/${teamId}/details${q}`),
-        canAssign ? apiRequest("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+        canAssign ? fetchAllPages("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
       ]);
       details = det;
       allUsers = uRes.results || [];

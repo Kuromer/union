@@ -1,4 +1,4 @@
-import { apiRequest } from "../api.js";
+import { apiRequest, fetchAllPages } from "../api.js";
 import { authState, can, isPresidentLike, isSuperuser } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
@@ -70,9 +70,9 @@ export async function renderUsersTeamsPage(container) {
 
     try {
       const [uRes, tRes, hrRes] = await Promise.all([
-        apiRequest(`/users/?${uParams.toString()}`),
-        apiRequest(`/teams/${isPresident ? "?include_inactive=true" : ""}`),
-        isSuper ? apiRequest("/hr-assignments/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+        fetchAllPages(`/users/?${uParams.toString()}`),
+        fetchAllPages(`/teams/${isPresident ? "?include_inactive=true" : ""}`),
+        isSuper ? fetchAllPages("/hr-assignments/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
       ]);
       users = uRes.results || [];
       teams = tRes.results || [];

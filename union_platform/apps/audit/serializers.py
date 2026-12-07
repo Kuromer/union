@@ -74,6 +74,7 @@ FIELD_LABELS = {
     "full_name": "الاسم الكامل",
     "username": "اسم المستخدم",
     "password": "كلمة المرور",
+    "enrolled_courses": "المواد المسجلة",
     "operation": "نوع العملية",
     "month": "الشهر",
     "planned_budget": "الميزانية المخططة",
@@ -297,11 +298,48 @@ def _get_target_model_and_serializer(target_model: str):
     raise serializers.ValidationError({"target_model": "الموديل المستهدف غير مسموح."})
 
 
-def _safe_display_val(field: str, val):
+def _format_courses_val(val) -> str:
+    if not isinstance(val, list) or not val:
+        return "لا توجد مواد"
+    parts = []
+    for c in val:
+        if isinstance(c, dict):
+            name = str(c.get("name") or "").strip()
+            code = str(c.get("code") or "").strip()
+            hours = str(c.get("hours") or "").strip()
+            label = f"{code} - {name}" if code and name else (name or code)
+            if hours:
+                label = f"{label} ({hours} س)"
+            if label:
+                parts.append(label)
+        elif str(c).strip():
+            parts.append(str(c).strip())
+    return " · ".join(parts) if parts else "لا توجد مواد"
+
+
+def _safe_display_val(field: str, val, team_map: dict | None = None):
+    if val in (None, ""):
+        return "بدون تيم" if field == "team" else "—"
     if field == "password":
         return "••••••••"
     if field == "operation":
         return OPERATION_LABELS.get(str(val), str(val))
+    if field == "team":
+        if team_map is not None and str(val) in team_map:
+            return team_map[str(val)]
+        from apps.teams.models import Team
+        t = Team.objects.filter(pk=val).first()
+        return f"{t.name} ({t.code})" if t else str(val)
+    if field == "role":
+        from apps.accounts.models import User
+        try:
+            return User.Role(str(val)).label
+        except ValueError:
+            return str(val)
+    if field == "enrolled_courses":
+        return _format_courses_val(val)
+    if isinstance(val, bool):
+        return "نعم" if val else "لا"
     return str(val)
 
 
@@ -363,6 +401,18 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
     def get_target_model_label(self, obj):
         return MODEL_LABELS.get(obj.target_model, obj.target_model)
 
+    def _resolve_target(self, obj):
+        if not obj.target_object_id:
+            return None
+        target_map = self.context.get("target_map")
+        if target_map is not None:
+            return target_map.get((obj.target_model, str(obj.target_object_id)))
+        model_cls, _ = _get_target_model_and_serializer(obj.target_model)
+        qs = model_cls.objects.filter(pk=obj.target_object_id)
+        if obj.target_model == "accounts.User":
+            qs = qs.select_related("team")
+        return qs.first()
+
     def get_diff(self, obj):
         from apps.audit.services import model_diff
 
@@ -372,8 +422,7 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
         }
         if obj.action == ChangeRequest.Action.CREATE or not obj.target_object_id:
             return {"old": None, "new": payload}
-        model_cls, _ = _get_target_model_and_serializer(obj.target_model)
-        target = model_cls.objects.filter(pk=obj.target_object_id).first()
+        target = self._resolve_target(obj)
         if not target:
             return {"old": None, "new": payload}
         snap = model_diff.snapshot(target)
@@ -384,7 +433,11 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
 
     def get_diff_rows(self, obj):
         from apps.audit.services import model_diff
+        from apps.teams.models import Team
 
+        team_map = self.context.get("team_map")
+        if team_map is None:
+            team_map = {str(t.pk): f"{t.name} ({t.code})" for t in Team.objects.all()}
         payload = obj.payload or {}
         if obj.action == ChangeRequest.Action.CREATE or not obj.target_object_id:
             return [
@@ -392,23 +445,43 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
                     "field": k,
                     "label": FIELD_LABELS.get(k, k),
                     "old": "— (إنشاء جديد)",
-                    "new": _safe_display_val(k, v),
+                    "new": _safe_display_val(k, v, team_map=team_map),
                 }
                 for k, v in payload.items()
             ]
-        model_cls, _ = _get_target_model_and_serializer(obj.target_model)
-        target = model_cls.objects.filter(pk=obj.target_object_id).first()
+        target = self._resolve_target(obj)
         snap = model_diff.snapshot(target) if target else {}
+
         if obj.action == ChangeRequest.Action.DELETE:
-            return [{"field": "status", "label": "الإجراء", "old": "نشط", "new": "حذف / تعطيل / أرشفة"}]
+            if obj.target_model == "accounts.User" and target is not None:
+                team_label = f"{target.team.name} ({target.team.code})" if target.team else "بدون تيم"
+                return [
+                    {"field": "full_name", "label": "العضو المستهدف", "old": target.full_name, "new": "حذف / تعطيل الحساب"},
+                    {"field": "role", "label": "الدور", "old": target.get_role_display(), "new": "معطل"},
+                    {"field": "team", "label": "التيم", "old": team_label, "new": "—"},
+                ]
+            item_name = getattr(target, "title", None) or getattr(target, "name", None) or "العنصر المستهدف"
+            return [{"field": "status", "label": "الإجراء", "old": str(item_name), "new": "حذف / تعطيل / أرشفة"}]
+
         rows = []
+        if obj.target_model == "accounts.User" and target is not None:
+            team_label = f"{target.team.name} ({target.team.code})" if target.team else "بدون تيم"
+            rows.append(
+                {
+                    "field": "target_user",
+                    "label": "العضو المستهدف",
+                    "old": f"{target.full_name} ({target.get_role_display()})",
+                    "new": f"التيم الحالي: {team_label}",
+                }
+            )
         for k, new_val in payload.items():
+            old_raw = snap.get("team_id") if k == "team" and "team" not in snap else snap.get(k)
             rows.append(
                 {
                     "field": k,
                     "label": FIELD_LABELS.get(k, k),
-                    "old": str(snap.get(k, "—")) if snap.get(k) not in (None, "") else "—",
-                    "new": _safe_display_val(k, new_val) if new_val not in (None, "") else "—",
+                    "old": _safe_display_val(k, old_raw, team_map=team_map) if old_raw not in (None, "") else ("بدون تيم" if k == "team" else "—"),
+                    "new": _safe_display_val(k, new_val, team_map=team_map) if new_val not in (None, "") else ("بدون تيم" if k == "team" else "—"),
                 }
             )
         return rows
@@ -443,18 +516,32 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
 
         # Strict security guards on accounts.User requests
         if target_model == "accounts.User":
+            from apps.accounts.serializers import normalize_enrolled_courses
+
+            is_vp_courses_only = (
+                actor
+                and actor.role == User.Role.VICE_PRESIDENT
+                and action == ChangeRequest.Action.UPDATE
+                and set(payload.keys()) == {"enrolled_courses"}
+            )
             if payload.get("is_superuser") or payload.get("is_staff"):
                 raise serializers.ValidationError({"payload": "غير مسموح بتعديل صلاحيات الإدارة العليا."})
             requested_role = payload.get("role")
             if requested_role in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
                 raise serializers.ValidationError({"payload": "لا يمكن تعيين أو ترقية هذا الدور عبر طلبات التعديل."})
-            if target_obj is not None and getattr(target_obj, "role", None) in {
+            if not is_vp_courses_only and target_obj is not None and getattr(target_obj, "role", None) in {
                 User.Role.PRESIDENT,
                 User.Role.VICE_PRESIDENT,
             }:
                 raise serializers.ValidationError({"target_object_id": "لا يمكن تعديل حساب رئيس الاتحاد أو نائبه عبر الطلبات."})
 
-            if actor and actor.role == User.Role.HEAD_HR:
+            if "enrolled_courses" in payload:
+                payload["enrolled_courses"] = normalize_enrolled_courses(payload["enrolled_courses"])
+
+            if actor and actor.role == User.Role.VICE_PRESIDENT:
+                if not is_vp_courses_only:
+                    raise serializers.ValidationError({"payload": "طلبات نائب الرئيس على الحسابات مقتصرة على تعديل المواد الدراسية فقط."})
+            elif actor and actor.role == User.Role.HEAD_HR:
                 if requested_role == User.Role.CONSULTANT or getattr(target_obj, "role", None) == User.Role.CONSULTANT:
                     raise serializers.ValidationError({"payload": "هيد الـ HR لا يمتلك صلاحية على الاستشاريين."})
             elif actor and actor.role == User.Role.HEAD:
@@ -465,6 +552,8 @@ class ChangeRequestSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError({"target_object_id": "يمكنك طلب هذا الإجراء لأعضاء تيمك فقط."})
                 if target_obj.role in {User.Role.CONSULTANT, User.Role.HEAD_HR, User.Role.PRESIDENT, User.Role.VICE_PRESIDENT}:
                     raise serializers.ValidationError({"target_object_id": "غير مسموح باتخاذ هذا الإجراء ضد هذا الدور."})
+            elif actor and not actor.is_president_level:
+                raise serializers.ValidationError({"target_model": "غير مصرح بتقديم هذا الطلب."})
         elif actor and actor.role in {User.Role.HEAD_HR, User.Role.HEAD}:
             raise serializers.ValidationError({"target_model": "طلبات التعديل لهذا الدور مقتصرة على إدارة الأعضاء."})
 

@@ -1,3 +1,4 @@
+from django.db.models import Count
 from django.http import Http404
 from django.utils import timezone
 from rest_framework import viewsets
@@ -186,7 +187,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["get"])
     def details(self, request, pk=None):
         from apps.attendance.models import AttendanceRecord
-        from apps.attendance.services import get_unexcused_count_since_reset
+        from apps.attendance.services import get_unexcused_counts_map
         from apps.events.models import Event
         from apps.meetings.models import Meeting
         from apps.scoring.models import ScoringPeriod
@@ -214,12 +215,17 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             User.Role.HEAD,
             User.Role.VICE,
         }
-        members_qs = User.objects.platform_users().filter(team=team).order_by("role", "full_name")
+        members_qs = list(User.objects.platform_users().filter(team=team).order_by("role", "full_name"))
+        open_map = dict(
+            TaskAssignment.objects.filter(assignee__team=team, task__is_archived=False)
+            .exclude(status=TaskAssignment.Status.ACCEPTED)
+            .values_list("assignee_id")
+            .annotate(c=Count("id"))
+        )
+        unexcused_map = get_unexcused_counts_map(members_qs)
         members_data = []
         for m in members_qs:
-            open_tasks = TaskAssignment.objects.filter(
-                assignee=m, task__is_archived=False
-            ).exclude(status=TaskAssignment.Status.ACCEPTED).count()
+            open_tasks = open_map.get(m.id, 0)
             member_item = {
                 "id": str(m.id),
                 "full_name": m.full_name,
@@ -229,7 +235,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                 "is_frozen": m.is_frozen,
                 "frozen_reason": m.frozen_reason if (user.is_president_level or user.role == User.Role.VICE_PRESIDENT) else "",
                 "open_tasks_count": open_tasks,
-                "unexcused_absences": get_unexcused_count_since_reset(m),
+                "unexcused_absences": unexcused_map.get(m.pk, 0),
             }
             if can_view_private:
                 member_item.update(
@@ -262,7 +268,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             for t in tasks_qs
         ]
 
-        meetings_qs = Meeting.objects.filter(team=team).order_by("-date")[:20]
+        meetings_qs = Meeting.objects.filter(team=team).select_related("minutes").order_by("-date")[:20]
         meetings_data = [
             {
                 "id": str(m.id),

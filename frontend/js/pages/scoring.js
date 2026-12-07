@@ -1,4 +1,4 @@
-import { apiRequest, downloadProtected } from "../api.js";
+import { apiRequest, downloadProtected, fetchAllPages } from "../api.js";
 import { authState, can, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import { badge, closeModal, emptyState, esc, fmtDateTime, loadingBox, openModal, showToast } from "../ui.js";
@@ -32,9 +32,9 @@ export async function renderScoringPage(container) {
   try {
     const [pRes, tRes, cRes, uRes] = await Promise.all([
       apiRequest("/scoring/periods/"),
-      apiRequest("/teams/").catch(() => ({ results: [] })),
+      fetchAllPages("/teams/").catch(() => ({ results: [] })),
       apiRequest("/scoring/criteria/").catch(() => ({ results: [] })),
-      can("user.view") ? apiRequest("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+      can("user.view") ? fetchAllPages("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
     ]);
     periods = pRes.results || [];
     teams = tRes.results || [];

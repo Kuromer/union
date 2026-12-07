@@ -37,6 +37,8 @@ class AnnouncementSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "is_deleted", "created_by", "created_at", "updated_at"]
 
     def get_is_read(self, obj):
+        if "read_ann_ids" in self.context:
+            return obj.pk in self.context["read_ann_ids"]
         request = self.context.get("request")
         if not request or not request.user.is_authenticated:
             return False

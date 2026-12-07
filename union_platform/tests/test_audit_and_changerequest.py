@@ -112,3 +112,66 @@ def test_audit_log_immutability_and_president_only_access(users, auth_client):
     assert auth_client(users["vp"]).get("/api/v1/audit-logs/").status_code == 403
     assert auth_client(users["member_dev"]).get("/api/v1/audit-logs/").status_code == 403
     assert auth_client(users["president"]).get("/api/v1/audit-logs/").status_code == 200
+
+
+@pytest.mark.django_db
+def test_changerequest_team_names_and_courses_section(users, teams, auth_client):
+    from apps.accounts.models import User
+
+    pres = auth_client(users["president"])
+    vp = auth_client(users["vp"])
+    head_hr = auth_client(users["head_hr"])
+    head_dev = auth_client(users["head_dev"])
+    mem_pr = users["member_pr"]
+
+    # 1. Transfer & delete CR diff_rows display Team name/code instead of UUID
+    tr_res = head_hr.post(
+        f"/api/v1/teams/{teams['OR'].id}/assign-member",
+        {"user_id": str(mem_pr.id), "role": User.Role.MEMBER},
+        format="json",
+    )
+    assert tr_res.status_code == 202
+    tr_rows = tr_res.data["change_request"]["diff_rows"]
+    team_row = next(r for r in tr_rows if r["field"] == "team")
+    assert teams["PR"].code in team_row["old"]
+    assert teams["OR"].code in team_row["new"]
+    assert str(teams["OR"].id) not in team_row["new"]
+    assert str(teams["PR"].id) not in team_row["old"]
+
+    del_res = head_hr.post(f"/api/v1/users/{mem_pr.id}/deactivate/", {}, format="json")
+    assert del_res.status_code == 202
+    del_rows = del_res.data["change_request"]["diff_rows"]
+    del_team_row = next(r for r in del_rows if r["field"] == "team")
+    assert teams["PR"].code in del_team_row["old"]
+    assert str(teams["PR"].id) not in del_team_row["old"]
+
+    # 2. Courses endpoint strictly visible to President, Superuser, VP
+    assert head_hr.get("/api/v1/users/courses").status_code == 403
+    assert head_dev.get("/api/v1/users/courses").status_code == 403
+    assert vp.get("/api/v1/users/courses").status_code == 200
+
+    # President directly edits member courses; VP submits CR for courses only
+    pres_patch = pres.patch(
+        f"/api/v1/users/{mem_pr.id}/",
+        {"enrolled_courses": [{"code": "CS201", "name": "هياكل البيانات", "hours": "3"}]},
+        format="json",
+    )
+    assert pres_patch.status_code == 200
+    crs_data = vp.get("/api/v1/users/courses").data
+    assert any(c["name"] == "هياكل البيانات" for c in crs_data["courses"])
+
+    vp_cr = vp.post(
+        "/api/v1/change-requests/",
+        {
+            "action": "UPDATE",
+            "target_model": "accounts.User",
+            "target_object_id": str(mem_pr.id),
+            "payload": {"enrolled_courses": [{"code": "CS305", "name": "قواعد البيانات", "hours": "3"}]},
+            "reason": "تعديل مواد العضو",
+        },
+        format="json",
+    )
+    assert vp_cr.status_code == 201
+    assert pres.post(f"/api/v1/change-requests/{vp_cr.data['id']}/approve/", {}, format="json").status_code == 200
+    updated_crs = pres.get("/api/v1/users/courses").data
+    assert any(c["name"] == "قواعد البيانات" for c in updated_crs["courses"])

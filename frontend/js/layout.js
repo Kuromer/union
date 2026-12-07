@@ -121,6 +121,7 @@ export function renderShell(currentPath) {
       items: [
         { to: "/my-team", label: "فريقي", ico: "users", show: isMember && Boolean(user?.team) },
         { to: "/users", label: "الأعضاء والتيمات", ico: "users", show: can("user.view") },
+        { to: "/courses", label: "المواد الدراسية", ico: "book", show: isPresident || role === "VICE_PRESIDENT" },
         {
           to: "/scoring",
           label: "نظام السكور والتقارير",

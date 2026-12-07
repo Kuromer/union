@@ -17,7 +17,7 @@ from apps.teams.models import Team
 from common.exceptions import ConflictError
 from .models import AttendanceRecord
 from .serializers import AttendanceRecordSerializer, BulkAttendanceSerializer
-from .services import evaluate_absence_strikes, get_unexcused_count_since_reset
+from .services import evaluate_absence_strikes, get_unexcused_count_since_reset, get_unexcused_counts_map
 
 
 class AttendanceFilter(django_filters.FilterSet):
@@ -234,10 +234,11 @@ class TeamAttendanceStatsView(APIView):
         qs = AttendanceRecord.objects.filter(user__team=team)
         total = qs.count()
         present = qs.filter(status=AttendanceRecord.Status.PRESENT).count()
-        members = User.objects.platform_users().filter(team=team, is_active=True)
+        members = list(User.objects.platform_users().filter(team=team, is_active=True))
+        unexcused_map = get_unexcused_counts_map(members)
         member_absences = []
         for m in members:
-            unexcused = get_unexcused_count_since_reset(m)
+            unexcused = unexcused_map.get(m.pk, 0)
             member_absences.append({"user_id": str(m.id), "full_name": m.full_name, "unexcused_since_reset": unexcused, "is_frozen": m.is_frozen})
         member_absences.sort(key=lambda x: x["unexcused_since_reset"], reverse=True)
 

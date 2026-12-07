@@ -101,6 +101,41 @@ export async function apiRequest(path, options = {}, retryOn401 = true) {
   return data;
 }
 
+function appendPageSize(path, pageSize) {
+  const url = new URL(`${API_BASE}${path}`, window.location.origin);
+  if (!url.searchParams.has("page_size")) {
+    url.searchParams.set("page_size", String(pageSize));
+  }
+  return `${url.pathname.slice(API_BASE.length)}${url.search}`;
+}
+
+export async function fetchAllPages(path, { pageSize = 100, maxPages = 50 } = {}) {
+  let nextPath = appendPageSize(path, pageSize);
+  const allResults = [];
+  let count = 0;
+
+  for (let i = 0; i < maxPages && nextPath; i += 1) {
+    const data = await apiRequest(nextPath);
+    if (Array.isArray(data)) {
+      return { count: data.length, results: data };
+    }
+    const pageItems = Array.isArray(data?.results) ? data.results : [];
+    allResults.push(...pageItems);
+    if (typeof data?.count === "number") count = data.count;
+
+    if (!data?.next) break;
+    const nextUrl = new URL(data.next, window.location.origin);
+    const stripped = nextUrl.pathname.startsWith(API_BASE)
+      ? nextUrl.pathname.slice(API_BASE.length)
+      : nextUrl.pathname;
+    const candidate = `${stripped}${nextUrl.search}`;
+    if (candidate === nextPath) break;
+    nextPath = candidate;
+  }
+
+  return { count: count || allResults.length, results: allResults };
+}
+
 export async function fetchProtectedBlob(path) {
   const { access } = getTokens();
   const res = await fetch(`${API_BASE}${path}`, {

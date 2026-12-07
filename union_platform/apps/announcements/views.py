@@ -11,7 +11,7 @@ from .services import notify
 
 
 class AnnouncementViewSet(viewsets.ModelViewSet):
-    queryset = Announcement.objects.filter(is_deleted=False).prefetch_related("teams", "reads")
+    queryset = Announcement.objects.filter(is_deleted=False).select_related("created_by").prefetch_related("teams")
     serializer_class = AnnouncementSerializer
     vp_write_allowed = True  # Checked per action below: VP can only call `read`
     permission_map = {
@@ -43,19 +43,30 @@ class AnnouncementViewSet(viewsets.ModelViewSet):
         return qs.filter(scope=Announcement.Scope.ALL)
 
     def _mark_seen(self, announcements, user):
-        for ann in announcements:
-            AnnouncementRead.objects.get_or_create(announcement=ann, user=user)
+        if not announcements:
+            return
+        ann_ids = [a.pk for a in announcements]
+        existing = set(
+            AnnouncementRead.objects.filter(user=user, announcement_id__in=ann_ids).values_list("announcement_id", flat=True)
+        )
+        to_create = [
+            AnnouncementRead(announcement_id=aid, user=user, created_by=user)
+            for aid in ann_ids
+            if aid not in existing
+        ]
+        if to_create:
+            AnnouncementRead.objects.bulk_create(to_create, ignore_conflicts=True)
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
         page = self.paginate_queryset(queryset)
-        if page is not None:
-            self._mark_seen(page, request.user)
-            serializer = self.get_serializer(page, many=True)
-            return self.get_paginated_response(serializer.data)
-        items = list(queryset)
+        items = list(page) if page is not None else list(queryset)
         self._mark_seen(items, request.user)
-        serializer = self.get_serializer(items, many=True)
+        ctx = self.get_serializer_context()
+        ctx["read_ann_ids"] = {a.pk for a in items}
+        serializer = self.get_serializer(items, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
         return Response(serializer.data)
 
     def retrieve(self, request, *args, **kwargs):

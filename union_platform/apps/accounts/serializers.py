@@ -111,6 +111,31 @@ class MeSerializer(serializers.ModelSerializer):
         return get_user_permissions_map(obj)
 
 
+def normalize_enrolled_courses(value):
+    if not isinstance(value, list):
+        raise serializers.ValidationError("المواد المسجلة يجب أن تكون قائمة.")
+    cleaned = []
+    for item in value:
+        if isinstance(item, str):
+            name = item.strip()
+            if name:
+                cleaned.append({"code": "", "name": name[:120], "hours": ""})
+        elif isinstance(item, dict):
+            name = str(item.get("name", "")).strip()
+            if not name:
+                raise serializers.ValidationError("اسم المادة إجباري لكل مادة مسجلة.")
+            cleaned.append(
+                {
+                    "code": str(item.get("code", "")).strip()[:30],
+                    "name": name[:120],
+                    "hours": str(item.get("hours", "")).strip()[:10],
+                }
+            )
+        else:
+            raise serializers.ValidationError("صيغة المادة غير صحيحة.")
+    return cleaned
+
+
 class MeUpdateSerializer(serializers.ModelSerializer):
     avatar = serializers.FileField(write_only=True, required=False)
     enrolled_courses = serializers.JSONField(required=False)
@@ -128,28 +153,7 @@ class MeUpdateSerializer(serializers.ModelSerializer):
         return attrs
 
     def validate_enrolled_courses(self, value):
-        if not isinstance(value, list):
-            raise serializers.ValidationError("المواد المسجلة يجب أن تكون قائمة.")
-        cleaned = []
-        for item in value:
-            if isinstance(item, str):
-                name = item.strip()
-                if name:
-                    cleaned.append({"code": "", "name": name, "hours": ""})
-            elif isinstance(item, dict):
-                name = str(item.get("name", "")).strip()
-                if not name:
-                    raise serializers.ValidationError("اسم المادة إجباري لكل مادة مسجلة.")
-                cleaned.append(
-                    {
-                        "code": str(item.get("code", "")).strip()[:30],
-                        "name": name[:120],
-                        "hours": str(item.get("hours", "")).strip()[:10],
-                    }
-                )
-            else:
-                raise serializers.ValidationError("صيغة المادة غير صحيحة.")
-        return cleaned
+        return normalize_enrolled_courses(value)
 
     def update(self, instance, validated_data):
         avatar_file = validated_data.pop("avatar", None)
@@ -318,9 +322,14 @@ class UserCreateSerializer(serializers.ModelSerializer):
 
 
 class UserAdminUpdateSerializer(serializers.ModelSerializer):
+    enrolled_courses = serializers.JSONField(required=False)
+
     class Meta:
         model = User
-        fields = ["full_name", "email", "phone", "role", "team", "is_active"]
+        fields = ["full_name", "email", "phone", "role", "team", "is_active", "enrolled_courses"]
+
+    def validate_enrolled_courses(self, value):
+        return normalize_enrolled_courses(value)
 
     def validate(self, attrs):
         instance = self.instance

@@ -112,6 +112,33 @@ class ChangeRequestViewSet(
     filterset_fields = ["status", "action", "target_model"]
     ordering_fields = ["created_at", "status"]
 
+    def list(self, request, *args, **kwargs):
+        from apps.teams.models import Team
+
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        items = list(page) if page is not None else list(queryset)
+        team_map = {str(t.pk): f"{t.name} ({t.code})" for t in Team.objects.all()}
+        by_model = {}
+        for cr in items:
+            if cr.target_object_id:
+                by_model.setdefault(cr.target_model, set()).add(cr.target_object_id)
+        target_map = {}
+        for tmodel, ids in by_model.items():
+            model_cls, _ = _get_target_model_and_serializer(tmodel)
+            qs = model_cls.objects.filter(pk__in=ids)
+            if tmodel == "accounts.User":
+                qs = qs.select_related("team")
+            for obj in qs:
+                target_map[(tmodel, str(obj.pk))] = obj
+        ctx = self.get_serializer_context()
+        ctx["team_map"] = team_map
+        ctx["target_map"] = target_map
+        serializer = self.get_serializer(items, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
+
     def get_queryset(self):
         qs = super().get_queryset()
         user = self.request.user

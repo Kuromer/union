@@ -1,4 +1,4 @@
-import { apiRequest, downloadProtected } from "../api.js";
+import { apiRequest, downloadProtected, fetchAllPages } from "../api.js";
 import { authState, can, isPresidentLike } from "../auth.js";
 import { icon } from "../icons.js";
 import { navigate } from "../router.js";
@@ -39,9 +39,9 @@ export async function renderTaskDetailPage(container, params) {
     try {
       const [det, tRes, eRes, uRes] = await Promise.all([
         apiRequest(`/tasks/${taskId}/details`),
-        canEdit || isVP ? apiRequest("/teams/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
-        canEdit || isVP ? apiRequest("/events/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
-        (canEdit || isVP) && canViewUsers ? apiRequest("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+        canEdit || isVP ? fetchAllPages("/teams/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+        canEdit || isVP ? fetchAllPages("/events/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+        (canEdit || isVP) && canViewUsers ? fetchAllPages("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
       ]);
       details = det;
       teams = tRes.results || [];
