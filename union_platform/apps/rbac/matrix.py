@@ -206,6 +206,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         "score.period.view": ALL,
         "score.hr.write": MONITORED_TEAM,
         "score.hr.view": MONITORED_TEAM,
+        "score.head.write": MONITORED_TEAM,
         "score.head.view": MONITORED_TEAM,
         "attendance.record": MONITORED_TEAM,
         "attendance.view": MONITORED_TEAM,

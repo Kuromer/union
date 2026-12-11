@@ -110,6 +110,7 @@ class HeadScore(BaseModel):
     head = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="head_scores_given"
     )
+    bonus = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0.00"))
     total = models.DecimalField(max_digits=7, decimal_places=2, default=Decimal("0.00"))
     note = models.TextField(blank=True)
     status = models.CharField(max_length=15, choices=Status.choices, default=Status.DRAFT)
@@ -150,6 +151,8 @@ class TaskScore(BaseModel):
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="task_scores_given"
     )
     kind = models.CharField(max_length=10, choices=Criterion.Kind.choices, db_index=True)
+    deadline_points = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0.00"))
+    quality_points = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0.00"))
     points = models.DecimalField(max_digits=6, decimal_places=2)
     note = models.TextField(blank=True)
 
