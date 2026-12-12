@@ -1,7 +1,9 @@
 from datetime import datetime, time, timedelta
+from decimal import Decimal, InvalidOperation
 import django_filters
+from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -224,10 +226,15 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             user.is_president_level or task.team_id == user.team_id
         )
         can_rate_head = has_perm(user, "score.head.write") and (
-            user.is_president_level or user.role == User.Role.HEAD_HR or task.team_id == user.team_id
+            user.is_president_level
+            or user.role == User.Role.HEAD_HR
+            or (user.role == User.Role.HR_MONITOR and task.team_id in monitored_ids)
+            or (user.role != User.Role.HR_MONITOR and task.team_id == user.team_id)
         )
         can_rate_hr = has_perm(user, "score.hr.write") and (
-            user.is_president_level or user.role == User.Role.HEAD_HR or task.team_id in monitored_ids
+            user.is_president_level
+            or user.role == User.Role.HEAD_HR
+            or (user.role == User.Role.HR_MONITOR and task.team_id in monitored_ids)
         )
 
         # Role-isolated TaskScore rows
@@ -237,17 +244,22 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         elif user.role in {User.Role.HEAD, User.Role.CONSULTANT} and task.team_id == user.team_id:
             visible_kinds = {Criterion.Kind.HEAD}
         elif user.role == User.Role.HR_MONITOR and task.team_id in monitored_ids:
-            visible_kinds = {Criterion.Kind.HR}
+            visible_kinds = {Criterion.Kind.HR, Criterion.Kind.HEAD}
 
         task_scores = []
         if visible_kinds:
-            for ts in TaskScore.objects.filter(task=task, kind__in=visible_kinds).select_related("member", "evaluator"):
+            ts_qs = TaskScore.objects.filter(task=task, kind__in=visible_kinds).select_related("member", "evaluator")
+            if user.role == User.Role.HR_MONITOR:
+                ts_qs = ts_qs.filter(member__role=User.Role.MEMBER)
+            for ts in ts_qs:
                 task_scores.append(
                     {
                         "id": str(ts.id),
                         "member": str(ts.member_id),
                         "member_name": ts.member.full_name,
                         "kind": ts.kind,
+                        "deadline_points": float(ts.deadline_points),
+                        "quality_points": float(ts.quality_points),
                         "points": float(ts.points),
                         "note": ts.note,
                         "evaluator_name": ts.evaluator.full_name,
@@ -255,16 +267,30 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                     }
                 )
 
+        on_time_map = {}
+        has_sub_map = {}
+        for a in assignments:
+            subs = a.submissions.all()
+            has_sub_map[a.assignee_id] = bool(subs)
+            on_time_map[a.assignee_id] = any(not s.is_late for s in subs)
+
         evaluable_source = (
             [a.assignee for a in assignments]
             if assignments
             else list(User.objects.platform_users().filter(team_id=task.team_id, is_active=True).order_by("full_name"))
         )
         evaluable_members = [
-            {"id": str(m.id), "full_name": m.full_name, "role": m.role}
+            {
+                "id": str(m.id),
+                "full_name": m.full_name,
+                "role": m.role,
+                "has_submission": has_sub_map.get(m.id, False),
+                "submitted_on_time": on_time_map.get(m.id, False),
+            }
             for m in evaluable_source
             if m.id != user.pk
             and m.role not in {User.Role.PRESIDENT, User.Role.VICE_PRESIDENT, User.Role.CONSULTANT}
+            and (user.role != User.Role.HR_MONITOR or m.role == User.Role.MEMBER)
         ]
 
         return Response(
@@ -363,23 +389,38 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         return Response(TaskReadSerializer(task, context={"request": request}).data)
 
     def _save_task_scores(self, request, task, kind: str):
-        from decimal import Decimal, InvalidOperation
-        from apps.scoring.models import ScoringPeriod, TaskScore
+        from apps.scoring.models import Criterion, HRScore, HeadScore, ScoringPeriod, TaskScore
         from apps.scoring.services import ensure_scoring_period_for_date
 
         user = request.user
-        if kind == "HEAD" and not (user.is_president_level or user.role == User.Role.HEAD_HR) and task.team_id != user.team_id:
-            raise Http404()
-        if kind == "HR" and user.role == User.Role.HR_MONITOR:
+        monitored_ids = set()
+        if user.role == User.Role.HR_MONITOR:
             monitored_ids = set(
                 HRAssignment.objects.filter(hr_user=user, is_active=True).values_list("monitored_team_id", flat=True)
             )
-            if task.team_id not in monitored_ids:
+            if not monitored_ids:
+                raise PermissionDenied("لم يتم تعيينك لمراقبة أي تيم حالياً ولا يمكنك تسجيل تقييمات.")
+
+        if kind == "HEAD":
+            can_head_on_task = (
+                user.is_president_level
+                or user.role == User.Role.HEAD_HR
+                or (user.role == User.Role.HR_MONITOR and task.team_id in monitored_ids)
+                or (user.role != User.Role.HR_MONITOR and task.team_id == user.team_id)
+            )
+            if not can_head_on_task:
                 raise Http404()
+        if kind == "HR" and user.role == User.Role.HR_MONITOR and task.team_id not in monitored_ids:
+            raise Http404()
 
         period = ensure_scoring_period_for_date(task.deadline.date())
         if period.status == ScoringPeriod.Status.CLOSED and not user.is_president_level:
             raise ConflictError("فترة التقييم لهذا الشهر مغلقة.")
+
+        is_hr_override_head = (
+            kind == Criterion.Kind.HEAD
+            and (user.is_president_level or user.role in {User.Role.HEAD_HR, User.Role.HR_MONITOR})
+        )
 
         records = request.data.get("records")
         if records is None and request.data.get("member"):
@@ -394,7 +435,6 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         with transaction.atomic():
             for rec in records:
                 member_id = rec.get("member")
-                raw_points = rec.get("points")
                 note = (rec.get("note") or "").strip()
                 member = User.objects.platform_users().filter(pk=member_id, is_active=True).first()
                 if not member:
@@ -406,20 +446,130 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                         {"code": "VALIDATION_ERROR", "detail": "الاستشاري والقيادات العليا غير خاضعين لهذا التقييم."},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
+                if user.role == User.Role.HR_MONITOR and member.role != User.Role.MEMBER:
+                    return Response(
+                        {"code": "VALIDATION_ERROR", "detail": "مراقب HR يمكنه تقييم الأعضاء (Member) فقط ولا يمكنه تقييم القيادات."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
                 if member.team_id != task.team_id and not task.assignments.filter(assignee=member).exists():
                     return Response(
                         {"code": "VALIDATION_ERROR", "detail": "العضو غير تابع لتيم هذه المهمة."},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
-                try:
-                    pts = Decimal(str(raw_points))
-                except (InvalidOperation, TypeError):
-                    return Response({"code": "VALIDATION_ERROR", "detail": "قيمة النقاط غير صالحة."}, status=status.HTTP_400_BAD_REQUEST)
-                if pts < Decimal("0") or pts > Decimal("50"):
-                    return Response(
-                        {"code": "VALIDATION_ERROR", "detail": "نقاط المهمة يجب أن تكون بين 0 و 50."},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+
+                dl_pts = Decimal("0.00")
+                ql_pts = Decimal("0.00")
+                if kind == Criterion.Kind.HR:
+                    has_split = "deadline_points" in rec or "quality_points" in rec
+                    if has_split:
+                        try:
+                            dl_pts = Decimal(str(rec.get("deadline_points", 0) or 0))
+                            ql_pts = Decimal(str(rec.get("quality_points", 0) or 0))
+                        except (InvalidOperation, TypeError):
+                            return Response({"code": "VALIDATION_ERROR", "detail": "قيمة النقاط غير صالحة."}, status=status.HTTP_400_BAD_REQUEST)
+                        max_dl_task = Decimal(str(settings.HR_TASK_DEADLINE_PER_TASK))
+                        max_ql_task = Decimal(str(settings.HR_TASK_QUALITY_PER_TASK))
+                        if dl_pts < Decimal("0") or dl_pts > max_dl_task:
+                            return Response(
+                                {"code": "VALIDATION_ERROR", "detail": f"درجة التسليم قبل الديدلاين للمهمة بين 0 و {max_dl_task}."},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        if ql_pts < Decimal("0") or ql_pts > max_ql_task:
+                            return Response(
+                                {"code": "VALIDATION_ERROR", "detail": f"درجة جودة المهمة بين 0 و {max_ql_task}."},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        other_agg = (
+                            TaskScore.objects.filter(period=period, member=member, kind=kind)
+                            .exclude(task=task)
+                            .aggregate(dl=Sum("deadline_points"), ql=Sum("quality_points"), tot=Sum("points"))
+                        )
+                        other_dl = other_agg["dl"] or Decimal("0.00")
+                        other_ql = other_agg["ql"] or Decimal("0.00")
+                        if other_dl + dl_pts > Decimal(str(settings.HR_TASK_DEADLINE_MAX_TOTAL)):
+                            rem_dl = max(Decimal("0.00"), Decimal(str(settings.HR_TASK_DEADLINE_MAX_TOTAL)) - other_dl)
+                            return Response(
+                                {
+                                    "code": "VALIDATION_ERROR",
+                                    "detail": f"إجمالي درجات الديدلاين الشهرية للعضو {member.full_name} لا يتجاوز {settings.HR_TASK_DEADLINE_MAX_TOTAL} (المتاح: {rem_dl}).",
+                                },
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        if other_ql + ql_pts > Decimal(str(settings.HR_TASK_QUALITY_MAX_TOTAL)):
+                            rem_ql = max(Decimal("0.00"), Decimal(str(settings.HR_TASK_QUALITY_MAX_TOTAL)) - other_ql)
+                            return Response(
+                                {
+                                    "code": "VALIDATION_ERROR",
+                                    "detail": f"إجمالي درجات جودة المهام الشهرية للعضو {member.full_name} لا يتجاوز {settings.HR_TASK_QUALITY_MAX_TOTAL} (المتاح: {rem_ql}).",
+                                },
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        pts = dl_pts + ql_pts
+                    else:
+                        try:
+                            pts = Decimal(str(rec.get("points")))
+                        except (InvalidOperation, TypeError):
+                            return Response({"code": "VALIDATION_ERROR", "detail": "قيمة النقاط غير صالحة."}, status=status.HTTP_400_BAD_REQUEST)
+                        max_task_hr = Decimal(str(settings.HR_TASK_DEADLINE_PER_TASK + settings.HR_TASK_QUALITY_PER_TASK))
+                        if pts < Decimal("0") or pts > max_task_hr:
+                            return Response(
+                                {"code": "VALIDATION_ERROR", "detail": f"نقاط الـ HR للمهمة بين 0 و {max_task_hr} (5 ديدلاين + 5 جودة)."},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        dl_pts = min(Decimal(str(settings.HR_TASK_DEADLINE_PER_TASK)), pts)
+                        ql_pts = pts - dl_pts
+                        other_tot = (
+                            TaskScore.objects.filter(period=period, member=member, kind=kind)
+                            .exclude(task=task)
+                            .aggregate(s=Sum("points"))["s"]
+                            or Decimal("0.00")
+                        )
+                        max_hr_tasks = Decimal(str(settings.HR_TASK_DEADLINE_MAX_TOTAL + settings.HR_TASK_QUALITY_MAX_TOTAL))
+                        if other_tot + pts > max_hr_tasks:
+                            rem = max(Decimal("0.00"), max_hr_tasks - other_tot)
+                            return Response(
+                                {"code": "VALIDATION_ERROR", "detail": f"إجمالي نقاط مهام الـ HR الشهرية لا يتجاوز {max_hr_tasks} (المتاح: {rem})."},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                else:
+                    try:
+                        pts = Decimal(str(rec.get("points")))
+                    except (InvalidOperation, TypeError):
+                        return Response({"code": "VALIDATION_ERROR", "detail": "قيمة النقاط غير صالحة."}, status=status.HTTP_400_BAD_REQUEST)
+                    max_head = Decimal(str(settings.HEAD_SCORE_MAX_TOTAL))
+                    if pts < Decimal("0"):
+                        return Response(
+                            {"code": "VALIDATION_ERROR", "detail": "النقاط لا يمكن أن تكون سالبة."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    if not is_hr_override_head:
+                        if pts > max_head:
+                            return Response(
+                                {"code": "VALIDATION_ERROR", "detail": f"نقاط المهمة للهيد يجب أن تكون بين 0 و {max_head}."},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        direct_total = (
+                            HeadScore.objects.filter(period=period, member=member).values_list("total", flat=True).first()
+                            or Decimal("0.00")
+                        )
+                        other_tasks_total = (
+                            TaskScore.objects.filter(period=period, member=member, kind=kind)
+                            .exclude(task=task)
+                            .aggregate(s=Sum("points"))["s"]
+                            or Decimal("0.00")
+                        )
+                        if direct_total + other_tasks_total + pts > max_head:
+                            remaining = max(Decimal("0.00"), max_head - direct_total - other_tasks_total)
+                            return Response(
+                                {
+                                    "code": "VALIDATION_ERROR",
+                                    "detail": (
+                                        f"إجمالي تقييم الهيد الشهري للعضو {member.full_name} لا يتجاوز "
+                                        f"{max_head} درجة (المتاح حالياً: {remaining})."
+                                    ),
+                                },
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
 
                 ts_obj, _ = TaskScore.objects.update_or_create(
                     task=task,
@@ -428,6 +578,8 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                     defaults={
                         "period": period,
                         "evaluator": user,
+                        "deadline_points": dl_pts,
+                        "quality_points": ql_pts,
                         "points": pts,
                         "note": note,
                         "created_by": user,
@@ -439,6 +591,8 @@ class TaskViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                         "member": str(ts_obj.member_id),
                         "member_name": member.full_name,
                         "kind": ts_obj.kind,
+                        "deadline_points": float(ts_obj.deadline_points),
+                        "quality_points": float(ts_obj.quality_points),
                         "points": float(ts_obj.points),
                         "note": ts_obj.note,
                         "evaluator_name": user.full_name,
@@ -808,8 +962,6 @@ class CalendarView(APIView):
                 str(tid)
                 for tid in HRAssignment.objects.filter(hr_user=user, is_active=True).values_list("monitored_team_id", flat=True)
             ]
-            if user.team_id:
-                monitored.append(str(user.team_id))
             if requested_team and requested_team not in monitored:
                 return Response({"results": []})
             allowed_team_ids = [requested_team] if requested_team else monitored

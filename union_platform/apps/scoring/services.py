@@ -21,18 +21,28 @@ ARABIC_MONTHS = {
 
 
 def ensure_default_criteria():
-    """Ensure baseline active HR (50) and HEAD (50) scoring criteria exist."""
+    """Ensure baseline active HR behavior (20) and HEAD (40) scoring criteria exist."""
     if not Criterion.objects.filter(kind=Criterion.Kind.HEAD, is_active=True).exists():
         Criterion.objects.get_or_create(
-            name="التزام وجودة تنفيذ المهام",
+            name="جودة تنفيذ المهام",
             kind=Criterion.Kind.HEAD,
-            defaults={"max_points": Decimal("50.00"), "is_active": True},
+            defaults={"max_points": Decimal("25.00"), "is_active": True},
+        )
+        Criterion.objects.get_or_create(
+            name="الالتزام بالديدلاين",
+            kind=Criterion.Kind.HEAD,
+            defaults={"max_points": Decimal("15.00"), "is_active": True},
         )
     if not Criterion.objects.filter(kind=Criterion.Kind.HR, is_active=True).exists():
         Criterion.objects.get_or_create(
-            name="الحضور والانضباط والتعاون",
+            name="الالتزام بالحضور",
             kind=Criterion.Kind.HR,
-            defaults={"max_points": Decimal("50.00"), "is_active": True},
+            defaults={"max_points": Decimal("10.00"), "is_active": True},
+        )
+        Criterion.objects.get_or_create(
+            name="التعاون والسلوك",
+            kind=Criterion.Kind.HR,
+            defaults={"max_points": Decimal("10.00"), "is_active": True},
         )
 
 

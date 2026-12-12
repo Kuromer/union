@@ -13,7 +13,7 @@ from .services import notify
 class AnnouncementViewSet(viewsets.ModelViewSet):
     queryset = Announcement.objects.filter(is_deleted=False).select_related("created_by").prefetch_related("teams")
     serializer_class = AnnouncementSerializer
-    vp_write_allowed = True  # Checked per action below: VP can only call `read`
+    vp_write_allowed = True  # VP has announcement.create permission in RBAC matrix
     permission_map = {
         "list": "announcement.view",
         "retrieve": "announcement.view",

@@ -98,6 +98,7 @@ export function renderShell(currentPath) {
   const isPresident = isPresidentLike(user);
   const isSuper = isSuperuser(user);
   const isMember = role === "MEMBER" && !isSuper;
+  const isUnassignedHr = role === "HR_MONITOR" && !isSuper && !(user?.monitored_team_ids || []).length;
 
   const navGroups = [
     {
@@ -126,7 +127,7 @@ export function renderShell(currentPath) {
           to: "/scoring",
           label: "نظام السكور والتقارير",
           ico: "award",
-          show: canAny("score.hr.view", "score.head.view", "score.total.view", "score.period.manage", "score.hr_report.view"),
+          show: !isUnassignedHr && canAny("score.hr.view", "score.head.view", "score.total.view", "score.period.manage", "score.hr_report.view"),
         },
         { to: "/finance", label: "المالية والميزانيات", ico: "wallet", show: can("finance.view") },
         { to: "/partnerships", label: "الشراكات", ico: "briefcase", show: can("partner.view") },

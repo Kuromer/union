@@ -12,6 +12,11 @@ export async function renderScoringPage(container) {
   const canReportsView = can("score.hr_report.view");
   const canReportsManage = can("score.hr_report.manage");
 
+  if (user?.role === "HR_MONITOR" && !user?.is_superuser && !(user?.monitored_team_ids || []).length) {
+    container.innerHTML = `<div class="alert alert-error">لم يتم تعيينك لمراقبة أي تيم حالياً، لذا لا يمكنك الوصول لنظام السكور والتقييمات حتى يتم تعيين تيم لك.</div>`;
+    return;
+  }
+
   let activeTab = canTotal ? "leaderboard" : canHeadView ? "head" : canHrView ? "hr" : "reports";
   let periods = [];
   let selectedPeriod = "";
@@ -31,16 +36,21 @@ export async function renderScoringPage(container) {
 
   try {
     const [pRes, tRes, cRes, uRes] = await Promise.all([
-      apiRequest("/scoring/periods/"),
+      fetchAllPages("/scoring/periods/"),
       fetchAllPages("/teams/").catch(() => ({ results: [] })),
-      apiRequest("/scoring/criteria/").catch(() => ({ results: [] })),
+      fetchAllPages("/scoring/criteria/").catch(() => ({ results: [] })),
       can("user.view") ? fetchAllPages("/users/").catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
     ]);
     periods = pRes.results || [];
     teams = tRes.results || [];
     criteria = (cRes.results || []).filter((c) => c.is_active);
     users = (uRes.results || []).filter(
-      (u) => u.is_active && !u.is_superuser && !["PRESIDENT", "VICE_PRESIDENT", "CONSULTANT"].includes(u.role) && String(u.id) !== String(user?.id)
+      (u) =>
+        u.is_active &&
+        !u.is_superuser &&
+        !["PRESIDENT", "VICE_PRESIDENT", "CONSULTANT"].includes(u.role) &&
+        String(u.id) !== String(user?.id) &&
+        (user?.role !== "HR_MONITOR" || u.role === "MEMBER")
     );
     selectedPeriod = periods.find((p) => p.status === "OPEN")?.id || periods[0]?.id || "";
   } catch (err) {
@@ -62,7 +72,7 @@ export async function renderScoringPage(container) {
     }
     if (canHeadView && (activeTab === "head" || (activeTab === "leaderboard" && canEditBoth))) {
       tasks.push(
-        apiRequest(`/scoring/head/scores/?${pQuery}${tQuery}`).then((r) => {
+        fetchAllPages(`/scoring/head/scores/?${pQuery}${tQuery}`).then((r) => {
           headScores = r.results || [];
         }),
         apiRequest(`/scoring/head/scores/task-totals?${pQuery}`)
@@ -76,7 +86,7 @@ export async function renderScoringPage(container) {
     }
     if (canHrView && (activeTab === "hr" || (activeTab === "leaderboard" && canEditBoth))) {
       tasks.push(
-        apiRequest(`/scoring/hr/scores/?${pQuery}${tQuery}`).then((r) => {
+        fetchAllPages(`/scoring/hr/scores/?${pQuery}${tQuery}`).then((r) => {
           hrScores = r.results || [];
         }),
         apiRequest(`/scoring/hr/scores/task-totals?${pQuery}`)
@@ -90,7 +100,7 @@ export async function renderScoringPage(container) {
     }
     if (canReportsView && activeTab === "reports") {
       tasks.push(
-        apiRequest(`/scoring/hr/reports/?${pQuery}`).then((r) => {
+        fetchAllPages(`/scoring/hr/reports/?${pQuery}`).then((r) => {
           reports = r.results || [];
         })
       );
@@ -102,24 +112,35 @@ export async function renderScoringPage(container) {
 
   function openScoreModal(kind, existing = null, prefillMemberId = "") {
     const crits = criteria.filter((c) => c.kind === kind);
-    const isEdit = Boolean(existing);
-    const existingByCrit = new Map((existing?.score_items || []).map((i) => [String(i.criterion), i.points]));
+    const canAddBonus = kind === "HEAD" && (canEditBoth || user?.role === "HR_MONITOR");
+    const scoreList = kind === "HEAD" ? headScores : hrScores;
+    const taskMap = kind === "HEAD" ? headTaskTotals : hrTaskTotals;
+    const findExistingFor = (memId) =>
+      scoreList.find((s) => String(s.member) === String(memId) && String(s.period) === String(selectedPeriod)) || null;
+
     const eligible = users.filter((u) => {
-      if (kind === "HEAD" && !canEditBoth) return String(u.team) === String(user?.team);
+      if (kind === "HEAD" && !canEditBoth && user?.role !== "HR_MONITOR") {
+        return String(u.team) === String(user?.team);
+      }
       return true;
     });
+    const initialMemberId = existing?.member || prefillMemberId || eligible[0]?.id || "";
+    let activeScore = existing || findExistingFor(initialMemberId);
+    const lockMemberSelect = Boolean(existing || prefillMemberId);
+    const existingByCrit = new Map((activeScore?.score_items || []).map((i) => [String(i.criterion), i.points]));
 
     openModal(
-      `${isEdit ? "تعديل" : "إضافة"} تقييم ${kind === "HEAD" ? "الهيد" : "الـ HR"}`,
+      `${activeScore ? "تعديل" : "إضافة"} تقييم ${kind === "HEAD" ? "الهيد" : "الـ HR (السلوك والالتزام)"}`,
       `
         <form id="sc-modal-form" class="stack-md">
           <div id="sc-modal-err"></div>
+          <div id="sc-cap-info" class="alert alert-info"></div>
           <div class="field">
             <label class="label">العضو</label>
-            <select class="select" name="member" ${isEdit ? "disabled" : ""} required>
+            <select class="select" name="member" id="sc-member-sel" ${lockMemberSelect ? "disabled" : ""} required>
               ${eligible
                 .map(
-                  (u) => `<option value="${esc(u.id)}" ${String(u.id) === String(existing?.member || prefillMemberId) ? "selected" : ""}>${esc(u.full_name)} ${u.team_code ? `(${esc(u.team_code)})` : ""}</option>`
+                  (u) => `<option value="${esc(u.id)}" ${String(u.id) === String(initialMemberId) ? "selected" : ""}>${esc(u.full_name)} ${u.team_code ? `(${esc(u.team_code)})` : ""}</option>`
                 )
                 .join("")}
             </select>
@@ -140,7 +161,16 @@ export async function renderScoringPage(container) {
                     .join("")}
                 </div>`
           }
-          <div class="field"><label class="label">ملاحظات</label><textarea class="textarea" name="note" rows="2">${esc(existing?.note || "")}</textarea></div>
+          ${
+            canAddBonus
+              ? `<div class="field">
+                  <label class="label">بونص إضافي من الـ HR / الإدارة (اختياري)</label>
+                  <input class="input" type="number" min="0" step="0.5" name="bonus" id="sc-bonus-inp" value="${esc(activeScore?.bonus ?? 0)}" placeholder="0" />
+                  <div style="font-size:11.5px;color:var(--text-muted);margin-top:3px">يُضاف فوق تقييم الهيد لمنح بونص للعضو عند الحاجة.</div>
+                </div>`
+              : ""
+          }
+          <div class="field"><label class="label">ملاحظات</label><textarea class="textarea" name="note" id="sc-note-inp" rows="2">${esc(activeScore?.note || "")}</textarea></div>
           <div class="row-end">
             <button type="button" class="btn btn-secondary" id="sc-modal-cancel">إلغاء</button>
             <button type="submit" class="btn btn-primary" ${!crits.length ? "disabled" : ""}>حفظ التقييم</button>
@@ -148,26 +178,60 @@ export async function renderScoringPage(container) {
         </form>
       `,
       (slot) => {
+        const memSel = slot.querySelector("#sc-member-sel");
+        const capInfo = slot.querySelector("#sc-cap-info");
+        const noteInp = slot.querySelector("#sc-note-inp");
+        const bonusInp = slot.querySelector("#sc-bonus-inp");
+
+        const syncMemberState = (updateFields = false) => {
+          const mid = lockMemberSelect ? initialMemberId : memSel?.value;
+          activeScore = existing || findExistingFor(mid);
+          const taskPts = Number(taskMap[String(mid)] || 0);
+          if (capInfo) {
+            if (kind === "HR") {
+              capInfo.textContent = `السلوك والالتزام الشهري: بحد أقصى 20 درجة (يُضاف إلى 20 ديدلاين + 20 جودة مهام = 60 درجة · نقاط المهام الحالية: ${taskPts})${activeScore ? " — سيتم تحديث التقييم المسجل حالياً" : ""}`;
+            } else {
+              const allowedHead = Math.max(0, 40 - taskPts);
+              capInfo.textContent = `درجات الهيد: 40 درجة شهرياً (نقاط مهام الهيد الحالية: ${taskPts} · المتاح للهيد: ${allowedHead})، ويمكن للـ HR تعديلها وإضافة بونص.${activeScore ? " — سيتم تحديث التقييم المسجل حالياً" : ""}`;
+            }
+          }
+          if (updateFields) {
+            const byCrit = new Map((activeScore?.score_items || []).map((i) => [String(i.criterion), i.points]));
+            slot.querySelectorAll(".sc-crit-pts").forEach((inp) => {
+              inp.value = byCrit.get(String(inp.dataset.crit)) ?? 0;
+            });
+            if (noteInp) noteInp.value = activeScore?.note || "";
+            if (bonusInp) bonusInp.value = activeScore?.bonus ?? 0;
+          }
+        };
+
+        syncMemberState(false);
+        memSel?.addEventListener("change", () => syncMemberState(true));
         slot.querySelector("#sc-modal-cancel")?.addEventListener("click", closeModal);
         slot.querySelector("#sc-modal-form")?.addEventListener("submit", async (e) => {
           e.preventDefault();
           const errEl = slot.querySelector("#sc-modal-err");
           errEl.innerHTML = "";
           const fd = new FormData(e.target);
+          const mid = lockMemberSelect ? initialMemberId : fd.get("member");
+          const matched = existing || findExistingFor(mid);
           const items = Array.from(slot.querySelectorAll(".sc-crit-pts")).map((inp) => ({
             criterion: inp.dataset.crit,
             points: Number(inp.value || 0),
           }));
           const payload = {
             period: selectedPeriod,
-            member: existing ? existing.member : fd.get("member"),
+            member: mid,
             note: String(fd.get("note") || ""),
             items,
           };
+          if (canAddBonus) {
+            payload.bonus = Number(fd.get("bonus") || 0);
+          }
           const base = kind === "HEAD" ? "/scoring/head/scores/" : "/scoring/hr/scores/";
           try {
-            if (isEdit) {
-              await apiRequest(`${base}${existing.id}/`, { method: "PATCH", body: JSON.stringify(payload) });
+            if (matched) {
+              await apiRequest(`${base}${matched.id}/`, { method: "PATCH", body: JSON.stringify(payload) });
             } else {
               await apiRequest(base, { method: "POST", body: JSON.stringify(payload) });
             }
@@ -285,8 +349,8 @@ export async function renderScoringPage(container) {
                                     <td><strong>#${esc(r.rank)}</strong></td>
                                     <td><strong>${esc(r.member_name)}</strong></td>
                                     <td>${badge(esc(r.team_code || "—"), "cyan")}</td>
-                                    <td><strong>${esc((Number(r.head_score || 0) + Number(r.head_task_score || 0)).toFixed(1))}</strong> <span style="font-size:11.5px;color:var(--text-muted)">(${esc(r.head_direct_score ?? 0)} + ${esc(r.head_task_score || 0)})</span></td>
-                                    <td><strong>${esc((Number(r.hr_score || 0) + Number(r.hr_task_score || 0)).toFixed(1))}</strong> <span style="font-size:11.5px;color:var(--text-muted)">(${esc(r.hr_direct_score ?? 0)} + ${esc(r.hr_task_score || 0)})</span></td>
+                                    <td><strong>${esc(r.head_score !== null && r.head_score !== undefined ? Number(r.head_score).toFixed(1) : "—")}</strong> <span style="font-size:11.5px;color:var(--text-muted)">(${esc(r.head_direct_score ?? 0)} + ${esc(r.head_task_score || 0)}${r.head_bonus ? ` · بونص +${esc(r.head_bonus)}` : ""})</span></td>
+                                    <td><strong>${esc(r.hr_score !== null && r.hr_score !== undefined ? Number(r.hr_score).toFixed(1) : "—")}</strong> <span style="font-size:11.5px;color:var(--text-muted)">(سلوك ${esc(r.hr_direct_score ?? 0)} + ديدلاين ${esc(r.hr_deadline_score || 0)} + جودة ${esc(r.hr_quality_score || 0)})</span></td>
                                     <td><strong style="color:var(--brand);font-size:16px">${esc(r.total_score)}</strong></td>
                                     <td>${r.is_complete ? badge("مكتمل", "emerald") : badge("جزئي", "amber")}</td>
                                     ${
@@ -321,7 +385,7 @@ export async function renderScoringPage(container) {
                     ? emptyState("لا توجد تقييمات هيد مسجلة", "", icon("award", 22))
                     : `<div class="table-wrap">
                         <table class="table">
-                          <thead><tr><th>العضو</th><th>التيم</th><th>التقييم الأساسي</th><th>نقاط المهام</th><th>الحالة</th><th></th></tr></thead>
+                          <thead><tr><th>العضو</th><th>التيم</th><th>تقييم الهيد</th><th>نقاط المهام</th><th>الحالة</th><th></th></tr></thead>
                           <tbody>
                             ${headScores
                               .map(
@@ -329,11 +393,11 @@ export async function renderScoringPage(container) {
                                 <tr>
                                   <td><strong>${esc(s.member_name)}</strong></td>
                                   <td>${badge(esc(s.member_team_code || "—"), "cyan")}</td>
-                                  <td><strong>${esc(s.total)}</strong></td>
+                                  <td><strong>${esc(s.total)}</strong>${Number(s.bonus || 0) > 0 ? ` ${badge(`بونص +${esc(s.bonus)}`, "emerald")}` : ""}</td>
                                   <td>${esc(headTaskTotals[String(s.member)] ?? 0)}</td>
                                   <td>${badge(s.status === "SUBMITTED" ? "معتمد" : "مسودة", s.status === "SUBMITTED" ? "violet" : "amber")}</td>
                                   <td class="row" style="gap:6px">
-                                    ${can("score.head.write") && (s.status !== "SUBMITTED" || canEditBoth) ? `<button type="button" class="btn btn-ghost btn-sm edit-head-btn" data-id="${esc(s.id)}">${icon("edit", 14)}</button>` : ""}
+                                    ${can("score.head.write") && (s.status !== "SUBMITTED" || canEditBoth || user?.role === "HR_MONITOR") ? `<button type="button" class="btn btn-ghost btn-sm edit-head-btn" data-id="${esc(s.id)}">${icon("edit", 14)}</button>` : ""}
                                     ${can("score.head.write") && s.status !== "SUBMITTED" ? `<button type="button" class="btn btn-secondary btn-sm submit-head-btn" data-id="${esc(s.id)}">إرسال نهائي</button>` : ""}
                                   </td>
                                 </tr>
@@ -352,7 +416,7 @@ export async function renderScoringPage(container) {
           activeTab === "hr"
             ? `<div class="card">
                 <div class="card-header">
-                  <h2 class="card-title">تقييمات الـ HR</h2>
+                  <h2 class="card-title">تقييمات الـ HR (السلوك والالتزام الشهري / 20)</h2>
                   ${can("score.hr.write") ? `<button type="button" class="btn btn-primary btn-sm" id="btn-add-hr">${icon("plus", 15)} تقييم عضو</button>` : ""}
                 </div>
                 ${
@@ -360,7 +424,7 @@ export async function renderScoringPage(container) {
                     ? emptyState("لا توجد تقييمات HR مسجلة", "", icon("award", 22))
                     : `<div class="table-wrap">
                         <table class="table">
-                          <thead><tr><th>العضو</th><th>التيم</th><th>التقييم الأساسي</th><th>نقاط المهام</th><th>المقيّم</th><th></th></tr></thead>
+                          <thead><tr><th>العضو</th><th>التيم</th><th>السلوك والالتزام (20)</th><th>نقاط المهام (40)</th><th>المقيّم</th><th></th></tr></thead>
                           <tbody>
                             ${hrScores
                               .map(

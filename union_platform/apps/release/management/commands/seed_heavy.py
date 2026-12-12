@@ -482,8 +482,8 @@ class Command(BaseCommand):
                 periods.append(p_obj)
             open_period = periods[-1]
 
-            hr_c1, _ = Criterion.objects.get_or_create(name="الالتزام بالحضور", kind=Criterion.Kind.HR, defaults={"max_points": Decimal("30.00"), "created_by": president})
-            hr_c2, _ = Criterion.objects.get_or_create(name="التعاون والسلوك", kind=Criterion.Kind.HR, defaults={"max_points": Decimal("30.00"), "created_by": president})
+            hr_c1, _ = Criterion.objects.get_or_create(name="الالتزام بالحضور", kind=Criterion.Kind.HR, defaults={"max_points": Decimal("10.00"), "created_by": president})
+            hr_c2, _ = Criterion.objects.get_or_create(name="التعاون والسلوك", kind=Criterion.Kind.HR, defaults={"max_points": Decimal("10.00"), "created_by": president})
             hd_c1, _ = Criterion.objects.get_or_create(name="جودة تنفيذ المهام", kind=Criterion.Kind.HEAD, defaults={"max_points": Decimal("25.00"), "created_by": president})
             hd_c2, _ = Criterion.objects.get_or_create(name="الالتزام بالديدلاين", kind=Criterion.Kind.HEAD, defaults={"max_points": Decimal("15.00"), "created_by": president})
 
@@ -498,8 +498,8 @@ class Command(BaseCommand):
                     mon = hr_monitors_by_team.get(mem.team_id, head_hr)
                     head = leaders_by_team.get(mem.team_id, president)
                     if (p.pk, mem.pk) not in existing_hr_pairs:
-                        p1 = Decimal(str(rng.randint(18, 30)))
-                        p2 = Decimal(str(rng.randint(18, 30)))
+                        p1 = Decimal(str(rng.randint(6, 10)))
+                        p2 = Decimal(str(rng.randint(6, 10)))
                         hr_objs.append(
                             HRScore(period=p, member=mem, monitor=mon, total=p1 + p2, note="تقييم دوري", created_by=mon)
                         )
@@ -546,6 +546,9 @@ class Command(BaseCommand):
                 mon = hr_monitors_by_team.get(a.task.team_id, head_hr)
                 for kind, evl in ((Criterion.Kind.HEAD, head), (Criterion.Kind.HR, mon)):
                     if (a.task_id, a.assignee_id, kind) not in existing_ts:
+                        dl_p = Decimal(str(rng.randint(3, 5))) if kind == Criterion.Kind.HR else Decimal("0.00")
+                        ql_p = Decimal(str(rng.randint(3, 5))) if kind == Criterion.Kind.HR else Decimal("0.00")
+                        ts_pts = (dl_p + ql_p) if kind == Criterion.Kind.HR else Decimal(str(rng.randint(2, 6)))
                         ts_objs.append(
                             TaskScore(
                                 task=a.task,
@@ -553,7 +556,9 @@ class Command(BaseCommand):
                                 member=a.assignee,
                                 evaluator=evl,
                                 kind=kind,
-                                points=Decimal(str(rng.randint(5, 15))),
+                                deadline_points=dl_p,
+                                quality_points=ql_p,
+                                points=ts_pts,
                                 note="تقييم مهمة",
                                 created_by=evl,
                             )

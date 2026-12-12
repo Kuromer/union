@@ -386,7 +386,7 @@ export async function renderTaskDetailPage(container, params) {
                 ${
                   canHead
                     ? `<div style="margin-bottom:18px">
-                        <h3 style="font-size:14.5px;font-weight:700;margin:0 0 10px;color:var(--brand)">درجات الهيد على المهمة (0 - 50)</h3>
+                        <h3 style="font-size:14.5px;font-weight:700;margin:0 0 10px;color:var(--brand)">درجات الهيد على المهمة (الحد الشهري للهيد: 40 درجة)</h3>
                         <div class="table-wrap">
                           <table class="table">
                             <thead><tr><th>العضو</th><th>النقاط</th><th>ملاحظة</th></tr></thead>
@@ -397,7 +397,7 @@ export async function renderTaskDetailPage(container, params) {
                                   return `
                                     <tr class="head-score-row" data-member="${esc(m.id)}">
                                       <td><strong>${esc(m.full_name)}</strong></td>
-                                      <td style="width:140px"><input class="input hs-pts" type="number" min="0" max="50" step="0.5" value="${existing ? esc(existing.points) : ""}" placeholder="0" /></td>
+                                      <td style="width:140px"><input class="input hs-pts" type="number" min="0" max="40" step="0.5" value="${existing ? esc(existing.points) : ""}" placeholder="0" /></td>
                                       <td><input class="input hs-note" value="${existing ? esc(existing.note || "") : ""}" placeholder="ملاحظة اختيارية..." /></td>
                                     </tr>
                                   `;
@@ -413,18 +413,24 @@ export async function renderTaskDetailPage(container, params) {
                 ${
                   canHr
                     ? `<div>
-                        <h3 style="font-size:14.5px;font-weight:700;margin:0 0 10px;color:var(--tone-cyan)">درجات الـ HR على المهمة (0 - 50)</h3>
+                        <h3 style="font-size:14.5px;font-weight:700;margin:0 0 10px;color:var(--tone-cyan)">درجات الـ HR على المهمة (5 ديدلاين + 5 جودة = 10 للمهمة)</h3>
                         <div class="table-wrap">
                           <table class="table">
-                            <thead><tr><th>العضو</th><th>النقاط</th><th>ملاحظة</th></tr></thead>
+                            <thead><tr><th>العضو</th><th>الديدلاين (0-5)</th><th>الجودة (0-5)</th><th>ملاحظة</th></tr></thead>
                             <tbody>
                               ${evaluable
                                 .map((m) => {
                                   const existing = hrScoreByMem.get(String(m.id));
+                                  const defaultDl = existing ? existing.deadline_points : (m.submitted_on_time ? 5 : "");
+                                  const defaultQl = existing ? existing.quality_points : "";
                                   return `
                                     <tr class="hr-score-row" data-member="${esc(m.id)}">
-                                      <td><strong>${esc(m.full_name)}</strong></td>
-                                      <td style="width:140px"><input class="input hr-pts" type="number" min="0" max="50" step="0.5" value="${existing ? esc(existing.points) : ""}" placeholder="0" /></td>
+                                      <td>
+                                        <strong>${esc(m.full_name)}</strong>
+                                        ${m.submitted_on_time ? `<div style="font-size:11px;color:var(--tone-emerald)">سلم قبل الديدلاين</div>` : m.has_submission ? `<div style="font-size:11px;color:var(--tone-amber)">تسليم متأخر</div>` : `<div style="font-size:11px;color:var(--text-muted)">لم يسلم بعد</div>`}
+                                      </td>
+                                      <td style="width:120px"><input class="input hr-dl-pts" type="number" min="0" max="5" step="0.5" value="${esc(defaultDl)}" placeholder="0-5" /></td>
+                                      <td style="width:120px"><input class="input hr-ql-pts" type="number" min="0" max="5" step="0.5" value="${esc(defaultQl)}" placeholder="0-5" /></td>
                                       <td><input class="input hr-note" value="${existing ? esc(existing.note || "") : ""}" placeholder="ملاحظة اختيارية..." /></td>
                                     </tr>
                                   `;
@@ -566,9 +572,15 @@ export async function renderTaskDetailPage(container, params) {
     container.querySelector("#btn-save-hr-scores")?.addEventListener("click", async () => {
       const records = [];
       container.querySelectorAll(".hr-score-row").forEach((row) => {
-        const ptsRaw = row.querySelector(".hr-pts")?.value;
-        if (ptsRaw !== "" && ptsRaw !== undefined) {
-          records.push({ member: row.dataset.member, points: Number(ptsRaw), note: row.querySelector(".hr-note")?.value || "" });
+        const dlRaw = row.querySelector(".hr-dl-pts")?.value;
+        const qlRaw = row.querySelector(".hr-ql-pts")?.value;
+        if ((dlRaw !== "" && dlRaw !== undefined) || (qlRaw !== "" && qlRaw !== undefined)) {
+          records.push({
+            member: row.dataset.member,
+            deadline_points: Number(dlRaw || 0),
+            quality_points: Number(qlRaw || 0),
+            note: row.querySelector(".hr-note")?.value || "",
+          });
         }
       });
       if (!records.length) return;

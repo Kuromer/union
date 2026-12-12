@@ -239,3 +239,166 @@ def test_head_vice_consultant_and_member_governance(users, teams, auth_client):
     )
     assert mem_dev.get(f"/api/v1/meetings/{m_pr.id}/").status_code == 404
     assert mem_dev.get(f"/api/v1/meetings/{m_dev.id}/").status_code == 200
+
+
+@pytest.mark.django_db
+def test_strict_team_event_visibility_hr_gating_and_vp_announcement(users, teams, auth_client):
+    from apps.accounts.models import HRAssignment
+    from apps.scoring.services import ensure_current_scoring_period, ensure_default_criteria
+    from apps.tasks.models import TaskAssignment
+
+    pres = auth_client(users["president"])
+    vp = auth_client(users["vp"])
+    head_hr = auth_client(users["head_hr"])
+    head_dev = auth_client(users["head_dev"])
+    head_pr = auth_client(users["head_pr"])
+    cons_dev = auth_client(users["consultant_dev"])
+    vice_dev = auth_client(users["vice_dev"])
+    hr_mon_dev = auth_client(users["hr_mon_dev"])
+    mem_dev = auth_client(users["member_dev"])
+    mem_pr = auth_client(users["member_pr"])
+
+    hr_unassigned = User(
+        username="hr_unassigned_t",
+        email="hr_unassigned_t@union.test",
+        full_name="Unassigned HR",
+        role=User.Role.HR_MONITOR,
+        team=teams["HR"],
+        must_change_password=False,
+    )
+    hr_unassigned.set_password("UnionStrong#2026!")
+    hr_unassigned.save()
+    hr_unassigned_c = auth_client(hr_unassigned)
+
+    # 1. Strict team visibility: only PRESIDENT, VICE_PRESIDENT, HEAD_HR see all teams
+    for c in (pres, vp, head_hr):
+        res = c.get("/api/v1/teams/")
+        assert res.status_code == 200
+        assert res.data["count"] == 4
+
+    for c, expected_team in (
+        (head_dev, teams["Dev"].id),
+        (cons_dev, teams["Dev"].id),
+        (vice_dev, teams["Dev"].id),
+        (mem_dev, teams["Dev"].id),
+        (head_pr, teams["PR"].id),
+    ):
+        res = c.get("/api/v1/teams/")
+        assert res.status_code == 200
+        assert [r["id"] for r in res.data["results"]] == [str(expected_team)]
+
+    assert hr_mon_dev.get("/api/v1/teams/").data["count"] == 1
+    assert hr_mon_dev.get("/api/v1/teams/").data["results"][0]["id"] == str(teams["Dev"].id)
+    assert hr_mon_dev.get(f"/api/v1/teams/{teams['HR'].id}/details").status_code == 404
+    assert hr_unassigned_c.get("/api/v1/teams/").data["count"] == 0
+    assert hr_unassigned_c.get(f"/api/v1/teams/{teams['HR'].id}/details").status_code == 404
+
+    # 2. Scoped Events visibility: Dev-only event visible ONLY to global roles + Dev team + Dev HR monitor
+    ev_dev = Event.objects.create(
+        title="Dev Internal Sprint",
+        start_datetime=timezone.now() + timedelta(days=3),
+        end_datetime=timezone.now() + timedelta(days=4),
+        created_by=users["president"],
+    )
+    ev_dev.responsible_teams.add(teams["Dev"])
+
+    for c in (pres, vp, head_hr, head_dev, cons_dev, vice_dev, hr_mon_dev, mem_dev):
+        assert c.get(f"/api/v1/events/{ev_dev.id}/").status_code == 200
+        assert c.get(f"/api/v1/events/{ev_dev.id}/overview/").status_code == 200
+
+    for c in (head_pr, mem_pr, hr_unassigned_c):
+        assert c.get(f"/api/v1/events/{ev_dev.id}/").status_code == 404
+        assert c.get(f"/api/v1/events/{ev_dev.id}/overview/").status_code == 404
+        assert c.get(f"/api/v1/events/{ev_dev.id}/checklist").status_code == 404
+        ev_ids = [r["id"] for r in c.get("/api/v1/events/").data["results"]]
+        assert str(ev_dev.id) not in ev_ids
+        cal_res = c.get("/api/v1/calendar")
+        assert cal_res.status_code == 200
+        cal_ids = [r["id"] for r in cal_res.data["results"]]
+        assert str(ev_dev.id) not in cal_ids
+
+    # 3. Unassigned HR blocked from ALL scoring endpoints + assigned HR scores MEMBER only
+    period = ensure_current_scoring_period()
+    ensure_default_criteria()
+    hr_beh_crit = Criterion.objects.filter(kind=Criterion.Kind.HR, is_active=True).first()
+    head_crit = Criterion.objects.filter(kind=Criterion.Kind.HEAD, is_active=True).first()
+
+    for url in (
+        "/api/v1/scoring/periods/",
+        "/api/v1/scoring/criteria/",
+        "/api/v1/scoring/hr/scores/",
+        "/api/v1/scoring/head/scores/",
+        "/api/v1/scoring/hr/scores/task-totals",
+        "/api/v1/scoring/head/scores/task-totals",
+    ):
+        assert hr_unassigned_c.get(url).status_code == 403
+
+    hr_task = Task.objects.create(
+        team=teams["HR"],
+        title="HR Team Task",
+        description="desc",
+        deadline=timezone.now() + timedelta(days=2),
+        created_by=users["head_hr"],
+    )
+    assert hr_unassigned_c.get(f"/api/v1/tasks/{hr_task.id}/details").status_code == 404
+    assert hr_unassigned_c.post(
+        f"/api/v1/tasks/{hr_task.id}/score-hr",
+        {"member": str(hr_unassigned.id), "points": 2},
+        format="json",
+    ).status_code in (403, 404)
+    assert hr_unassigned_c.post(
+        f"/api/v1/tasks/{hr_task.id}/score-head",
+        {"member": str(hr_unassigned.id), "points": 2},
+        format="json",
+    ).status_code in (403, 404)
+
+    dev_task = Task.objects.create(
+        team=teams["Dev"],
+        title="Dev Member Eval",
+        description="desc",
+        deadline=timezone.now() + timedelta(days=2),
+        created_by=users["head_dev"],
+    )
+    dev_det = hr_mon_dev.get(f"/api/v1/tasks/{dev_task.id}/details")
+    assert dev_det.status_code == 200
+    assert dev_det.data["can_rate_hr"] is True
+    assert all(m["role"] == User.Role.MEMBER for m in dev_det.data["evaluable_members"])
+
+    for leader_id in (users["head_dev"].id, users["vice_dev"].id):
+        assert hr_mon_dev.post(
+            "/api/v1/scoring/hr/scores/",
+            {"period": str(period.id), "member": str(leader_id), "items": [{"criterion": str(hr_beh_crit.id), "points": 5}]},
+            format="json",
+        ).status_code == 400
+        assert hr_mon_dev.post(
+            "/api/v1/scoring/head/scores/",
+            {"period": str(period.id), "member": str(leader_id), "items": [{"criterion": str(head_crit.id), "points": 5}]},
+            format="json",
+        ).status_code == 400
+        assert hr_mon_dev.post(
+            f"/api/v1/tasks/{dev_task.id}/score-hr",
+            {"records": [{"member": str(leader_id), "deadline_points": 3, "quality_points": 3}]},
+            format="json",
+        ).status_code == 400
+
+    assert hr_mon_dev.post(
+        "/api/v1/scoring/hr/scores/",
+        {"period": str(period.id), "member": str(users["member_dev"].id), "items": [{"criterion": str(hr_beh_crit.id), "points": 10}]},
+        format="json",
+    ).status_code == 201
+
+    # Once unassigned HR gets assigned to PR, they see PR only
+    HRAssignment.objects.create(hr_user=hr_unassigned, monitored_team=teams["PR"], created_by=users["head_hr"])
+    assert hr_unassigned_c.get("/api/v1/scoring/hr/scores/").status_code == 200
+    assert [r["id"] for r in hr_unassigned_c.get("/api/v1/teams/").data["results"]] == [str(teams["PR"].id)]
+
+    # 4. Vice President can create/update/delete announcements directly
+    vp_ann = vp.post(
+        "/api/v1/announcements/",
+        {"title": "إعلان من النائب", "body": "تفاصيل الإعلان", "scope": "ALL", "priority": "IMPORTANT"},
+        format="json",
+    )
+    assert vp_ann.status_code == 201
+    ann_id = vp_ann.data["id"]
+    assert vp.patch(f"/api/v1/announcements/{ann_id}/", {"title": "تعديل من النائب"}, format="json").status_code == 200
+    assert vp.delete(f"/api/v1/announcements/{ann_id}/").status_code == 204

@@ -73,6 +73,8 @@ def get_user_permissions_map(user) -> dict[str, str]:
 
 
 def _obj_team_id(obj):
+    if getattr(getattr(obj, "_meta", None), "model_name", None) == "team":
+        return getattr(obj, "pk", None)
     if hasattr(obj, "team_id"):
         return obj.team_id
     if hasattr(obj, "monitored_team_id"):
@@ -131,6 +133,8 @@ def has_perm(user, perm_code: str, obj=None) -> bool:
                 "monitored_team_id", flat=True
             )
         )
+        if hasattr(obj, "responsible_teams"):
+            return obj.responsible_teams.filter(pk__in=monitored_ids).exists()
         return _obj_team_id(obj) in monitored_ids
     if scope == "OWN":
         return user.pk in _obj_owner_ids(obj) or getattr(obj, "pk", None) == user.pk

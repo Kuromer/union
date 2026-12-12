@@ -222,7 +222,7 @@ def test_latest_workflow_and_rules_enhancements(users, teams, auth_client):
         {
             "period": period_id,
             "member": str(users["consultant_dev"].id),
-            "items": [{"criterion": str(hr_crit.id), "points": "25"}],
+            "items": [{"criterion": str(hr_crit.id), "points": "10"}],
         },
         format="json",
     )
@@ -298,11 +298,11 @@ def test_task_details_field_completion_and_auto_scoring(users, teams, auth_clien
     )
     assert sh2.status_code == 200
 
-    # Head cannot score HR; HR monitors score HR
-    assert head_dev.post(f"/api/v1/tasks/{t1.id}/score-hr", {"records": [{"member": str(users["member_dev"].id), "points": "10"}]}, format="json").status_code == 403
+    # Head cannot score HR; HR monitors score HR (5 deadline + 5 quality)
+    assert head_dev.post(f"/api/v1/tasks/{t1.id}/score-hr", {"records": [{"member": str(users["member_dev"].id), "deadline_points": "5", "quality_points": "5"}]}, format="json").status_code == 403
     shr1 = hr_mon.post(
         f"/api/v1/tasks/{t1.id}/score-hr",
-        {"records": [{"member": str(users["member_dev"].id), "points": "12", "note": "التزام"}]},
+        {"records": [{"member": str(users["member_dev"].id), "deadline_points": "5", "quality_points": "4", "note": "التزام"}]},
         format="json",
     )
     assert shr1.status_code == 200
@@ -313,9 +313,11 @@ def test_task_details_field_completion_and_auto_scoring(users, teams, auth_clien
     row = next(r for r in board.data["results"] if r["member_id"] == str(users["member_dev"].id))
     assert row["head_score"] == 25.5
     assert row["head_task_score"] == 25.5
-    assert row["hr_score"] == 12.0
-    assert row["hr_task_score"] == 12.0
-    assert row["total_score"] == 37.5
+    assert row["hr_score"] == 9.0
+    assert row["hr_task_score"] == 9.0
+    assert row["hr_deadline_score"] == 5.0
+    assert row["hr_quality_score"] == 4.0
+    assert row["total_score"] == 34.5
     assert row["is_complete"] is True
 
 

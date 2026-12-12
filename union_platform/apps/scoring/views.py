@@ -3,6 +3,7 @@ from django.db.models import Sum
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from apps.accounts.models import HRAssignment, User
@@ -20,6 +21,23 @@ from .serializers import (
 from .services import ensure_current_scoring_period, ensure_default_criteria
 
 
+def _hr_monitored_team_ids(user) -> list:
+    if not user or getattr(user, "role", None) != User.Role.HR_MONITOR:
+        return []
+    return list(
+        HRAssignment.objects.filter(hr_user=user, is_active=True).values_list("monitored_team_id", flat=True)
+    )
+
+
+def _ensure_hr_has_assignment(user):
+    if getattr(user, "role", None) == User.Role.HR_MONITOR and not getattr(user, "is_superuser", False):
+        monitored_ids = _hr_monitored_team_ids(user)
+        if not monitored_ids:
+            raise PermissionDenied("لم يتم تعيينك لمراقبة أي تيم حالياً ولا يمكنك الوصول لنظام السكور والتقييمات.")
+        return monitored_ids
+    return None
+
+
 class ScoringPeriodViewSet(viewsets.ModelViewSet):
     queryset = ScoringPeriod.objects.all()
     serializer_class = ScoringPeriodSerializer
@@ -33,6 +51,10 @@ class ScoringPeriodViewSet(viewsets.ModelViewSet):
         "reopen": "score.period.manage",
     }
     filterset_fields = ["status"]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        _ensure_hr_has_assignment(request.user)
 
     def list(self, request, *args, **kwargs):
         ensure_current_scoring_period()
@@ -78,6 +100,10 @@ class CriterionViewSet(viewsets.ModelViewSet):
     }
     filterset_fields = ["kind", "is_active"]
 
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        _ensure_hr_has_assignment(request.user)
+
     def list(self, request, *args, **kwargs):
         ensure_default_criteria()
         return super().list(request, *args, **kwargs)
@@ -100,6 +126,10 @@ class HRScoreViewSet(viewsets.ModelViewSet):
     http_method_names = ["get", "post", "patch", "head", "options"]
     filterset_fields = ["period", "member", "member__team"]
 
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        _ensure_hr_has_assignment(request.user)
+
     def get_queryset(self):
         qs = (
             super()
@@ -115,10 +145,10 @@ class HRScoreViewSet(viewsets.ModelViewSet):
         if user.is_president_level or user.role == User.Role.HEAD_HR:
             return qs
         if user.role == User.Role.HR_MONITOR:
-            monitored_ids = list(
-                HRAssignment.objects.filter(hr_user=user, is_active=True).values_list("monitored_team_id", flat=True)
-            )
-            return qs.filter(member__team_id__in=monitored_ids)
+            monitored_ids = _hr_monitored_team_ids(user)
+            if not monitored_ids:
+                return qs.none()
+            return qs.filter(member__team_id__in=monitored_ids, member__role=User.Role.MEMBER)
         return qs.none()
 
     def list(self, request, *args, **kwargs):
@@ -148,10 +178,10 @@ class HRScoreViewSet(viewsets.ModelViewSet):
         if team_id:
             qs = qs.filter(member__team_id=team_id)
         if request.user.role == User.Role.HR_MONITOR:
-            monitored_ids = list(
-                HRAssignment.objects.filter(hr_user=request.user, is_active=True).values_list("monitored_team_id", flat=True)
-            )
-            qs = qs.filter(member__team_id__in=monitored_ids)
+            monitored_ids = _hr_monitored_team_ids(request.user)
+            if not monitored_ids:
+                return Response({})
+            qs = qs.filter(member__team_id__in=monitored_ids, member__role=User.Role.MEMBER)
         rows = qs.values("member_id").annotate(total=Sum("points"))
         return Response({str(r["member_id"]): float(r["total"] or 0) for r in rows})
 
@@ -171,6 +201,10 @@ class HeadScoreViewSet(viewsets.ModelViewSet):
     http_method_names = ["get", "post", "patch", "head", "options"]
     filterset_fields = ["period", "member", "member__team", "status"]
 
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        _ensure_hr_has_assignment(request.user)
+
     def get_queryset(self):
         qs = (
             super()
@@ -186,10 +220,14 @@ class HeadScoreViewSet(viewsets.ModelViewSet):
         if user.is_president_level or user.role == User.Role.HEAD_HR:
             return qs
         if user.role == User.Role.HR_MONITOR:
-            monitored_ids = list(
-                HRAssignment.objects.filter(hr_user=user, is_active=True).values_list("monitored_team_id", flat=True)
+            monitored_ids = _hr_monitored_team_ids(user)
+            if not monitored_ids:
+                return qs.none()
+            return qs.filter(
+                member__team_id__in=monitored_ids,
+                member__role=User.Role.MEMBER,
+                status=HeadScore.Status.SUBMITTED,
             )
-            return qs.filter(member__team_id__in=monitored_ids, status=HeadScore.Status.SUBMITTED)
         if user.role in {User.Role.HEAD, User.Role.CONSULTANT, User.Role.VICE}:
             if not user.team_id:
                 return qs.none()
@@ -244,10 +282,10 @@ class HeadScoreViewSet(viewsets.ModelViewSet):
         if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT}:
             qs = qs.filter(member__team_id=request.user.team_id)
         elif request.user.role == User.Role.HR_MONITOR:
-            monitored_ids = list(
-                HRAssignment.objects.filter(hr_user=request.user, is_active=True).values_list("monitored_team_id", flat=True)
-            )
-            qs = qs.filter(member__team_id__in=monitored_ids)
+            monitored_ids = _hr_monitored_team_ids(request.user)
+            if not monitored_ids:
+                return Response({})
+            qs = qs.filter(member__team_id__in=monitored_ids, member__role=User.Role.MEMBER)
         rows = qs.values("member_id").annotate(total=Sum("points"))
         return Response({str(r["member_id"]): float(r["total"] or 0) for r in rows})
 
@@ -274,12 +312,17 @@ def _compute_period_totals(period: ScoringPeriod, team_id=None, include_breakdow
         .values("member_id")
         .annotate(total=Sum("points"))
     }
-    task_hr_map = {
-        r["member_id"]: r["total"]
+    task_hr_rows = {
+        r["member_id"]: r
         for r in TaskScore.objects.filter(period=period, kind=Criterion.Kind.HR)
         .values("member_id")
-        .annotate(total=Sum("points"))
+        .annotate(
+            total=Sum("points"),
+            deadline_total=Sum("deadline_points"),
+            quality_total=Sum("quality_points"),
+        )
     }
+    task_hr_map = {mid: r["total"] for mid, r in task_hr_rows.items()}
 
     rows = []
     for member in members:
@@ -289,6 +332,7 @@ def _compute_period_totals(period: ScoringPeriod, team_id=None, include_breakdow
         head_direct = head_obj.total if head_obj else None
         hr_task = task_hr_map.get(member.id)
         head_task = task_head_map.get(member.id)
+        hr_detail = task_hr_rows.get(member.id) or {}
 
         hr_val = (
             (hr_direct or Decimal("0.00")) + (hr_task or Decimal("0.00"))
@@ -317,10 +361,13 @@ def _compute_period_totals(period: ScoringPeriod, team_id=None, include_breakdow
             row["head_score"] = float(head_val) if head_val is not None else None
             row["head_task_score"] = float(head_task or 0)
             row["head_direct_score"] = float(head_direct) if head_direct is not None else None
+            row["head_bonus"] = float(head_obj.bonus) if head_obj else 0.0
             row["head_score_id"] = str(head_obj.id) if head_obj else None
             row["head_status"] = head_obj.status if head_obj else None
             row["hr_score"] = float(hr_val) if hr_val is not None else None
             row["hr_task_score"] = float(hr_task or 0)
+            row["hr_deadline_score"] = float(hr_detail.get("deadline_total") or 0)
+            row["hr_quality_score"] = float(hr_detail.get("quality_total") or 0)
             row["hr_direct_score"] = float(hr_direct) if hr_direct is not None else None
             row["hr_score_id"] = str(hr_obj.id) if hr_obj else None
         rows.append(row)
@@ -329,6 +376,10 @@ def _compute_period_totals(period: ScoringPeriod, team_id=None, include_breakdow
 
 class ScoringTotalsView(APIView):
     required_permission = "score.total.view"
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        _ensure_hr_has_assignment(request.user)
 
     def get(self, request):
         period_id = request.query_params.get("period")
@@ -347,6 +398,10 @@ class ScoringTotalsView(APIView):
 
 class LeaderboardView(APIView):
     required_permission = "score.total.view"
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        _ensure_hr_has_assignment(request.user)
 
     def get(self, request):
         period_id = request.query_params.get("period")
@@ -372,6 +427,10 @@ class LeaderboardView(APIView):
 
 class MemberScoreHistoryView(APIView):
     required_permission = "score.total.view"
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        _ensure_hr_has_assignment(request.user)
 
     def get(self, request, member_id):
         member = User.objects.platform_users().filter(pk=member_id).select_related("team").first()
@@ -451,6 +510,10 @@ class HRMonthlyReportViewSet(viewsets.ModelViewSet):
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
     filterset_fields = ["period"]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        _ensure_hr_has_assignment(request.user)
 
     def perform_create(self, serializer):
         report = serializer.save()

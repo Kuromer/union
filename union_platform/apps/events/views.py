@@ -1,12 +1,12 @@
 from decimal import Decimal
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.shortcuts import get_object_or_404
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from apps.accounts.models import User
+from apps.accounts.models import HRAssignment, User
 from apps.audit.services import log_action
 from common.exceptions import ConflictError
 from common.mixins import AuditedViewSetMixin
@@ -28,6 +28,35 @@ def _can_see_event_budget(user, event: Event) -> bool:
     return False
 
 
+def _scoped_events_queryset(user, qs=None):
+    if qs is None:
+        qs = Event.objects.prefetch_related("responsible_teams").select_related("lead").all()
+    if not user or not getattr(user, "is_authenticated", False):
+        return qs.none()
+    if (
+        getattr(user, "is_superuser", False)
+        or getattr(user, "is_president_level", False)
+        or getattr(user, "role", None) in {User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}
+    ):
+        return qs
+    if getattr(user, "role", None) == User.Role.HR_MONITOR:
+        monitored_ids = list(
+            HRAssignment.objects.filter(hr_user=user, is_active=True).values_list(
+                "monitored_team_id", flat=True
+            )
+        )
+        if not monitored_ids:
+            return qs.filter(responsible_teams__isnull=True).distinct()
+        return qs.filter(
+            Q(responsible_teams__id__in=monitored_ids) | Q(responsible_teams__isnull=True)
+        ).distinct()
+    if getattr(user, "team_id", None):
+        return qs.filter(
+            Q(responsible_teams=user.team_id) | Q(responsible_teams__isnull=True)
+        ).distinct()
+    return qs.filter(responsible_teams__isnull=True).distinct()
+
+
 class EventViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
     queryset = Event.objects.prefetch_related("responsible_teams").select_related("lead").all()
     permission_map = {
@@ -46,13 +75,7 @@ class EventViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
     ordering_fields = ["start_datetime", "created_at"]
 
     def get_queryset(self):
-        qs = super().get_queryset()
-        user = getattr(self.request, "user", None)
-        if getattr(user, "role", None) == User.Role.MEMBER and not getattr(user, "is_superuser", False):
-            if not user.team_id:
-                return qs.none()
-            return qs.filter(responsible_teams=user.team_id).distinct()
-        return qs
+        return _scoped_events_queryset(getattr(self.request, "user", None), super().get_queryset())
 
     def get_serializer_class(self):
         user = getattr(self.request, "user", None)
@@ -170,12 +193,12 @@ class EventChecklistListCreateView(APIView):
     }
 
     def get(self, request, event_id):
-        event = get_object_or_404(Event, pk=event_id)
+        event = get_object_or_404(_scoped_events_queryset(request.user), pk=event_id)
         items = event.checklist_items.select_related("team", "assigned_to", "done_by").all()
         return Response(EventChecklistItemSerializer(items, many=True).data)
 
     def post(self, request, event_id):
-        event = get_object_or_404(Event, pk=event_id)
+        event = get_object_or_404(_scoped_events_queryset(request.user), pk=event_id)
         data = request.data.copy()
         if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT} and not data.get("team"):
             data["team"] = str(request.user.team_id)
@@ -189,7 +212,7 @@ class EventChecklistDetailView(APIView):
     required_permission = "event.items.manage"
 
     def patch(self, request, event_id, item_id):
-        event = get_object_or_404(Event, pk=event_id)
+        event = get_object_or_404(_scoped_events_queryset(request.user), pk=event_id)
         item = get_object_or_404(EventChecklistItem, pk=item_id, event=event)
         if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT}:
             if item.team_id != request.user.team_id or not event.responsible_teams.filter(pk=request.user.team_id).exists():
@@ -200,7 +223,7 @@ class EventChecklistDetailView(APIView):
         return Response(ser.data)
 
     def delete(self, request, event_id, item_id):
-        event = get_object_or_404(Event, pk=event_id)
+        event = get_object_or_404(_scoped_events_queryset(request.user), pk=event_id)
         if event.status == Event.Status.CANCELLED:
             raise ConflictError("الفعالية ملغاة وبنودها مقفولة.")
         item = get_object_or_404(EventChecklistItem, pk=item_id, event=event)
@@ -218,7 +241,7 @@ class EventLogisticsListCreateView(APIView):
     }
 
     def get(self, request, event_id):
-        event = get_object_or_404(Event, pk=event_id)
+        event = get_object_or_404(_scoped_events_queryset(request.user), pk=event_id)
         items = event.logistics_items.select_related("team", "responsible").all()
         data = EventLogisticsItemSerializer(items, many=True).data
         if request.user.role == User.Role.MEMBER and not request.user.is_superuser:
@@ -228,7 +251,7 @@ class EventLogisticsListCreateView(APIView):
         return Response(data)
 
     def post(self, request, event_id):
-        event = get_object_or_404(Event, pk=event_id)
+        event = get_object_or_404(_scoped_events_queryset(request.user), pk=event_id)
         data = request.data.copy()
         if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT} and not data.get("team"):
             data["team"] = str(request.user.team_id)
@@ -242,7 +265,7 @@ class EventLogisticsDetailView(APIView):
     required_permission = "event.items.manage"
 
     def patch(self, request, event_id, item_id):
-        event = get_object_or_404(Event, pk=event_id)
+        event = get_object_or_404(_scoped_events_queryset(request.user), pk=event_id)
         item = get_object_or_404(EventLogisticsItem, pk=item_id, event=event)
         if request.user.role in {User.Role.HEAD, User.Role.CONSULTANT}:
             if item.team_id != request.user.team_id or not event.responsible_teams.filter(pk=request.user.team_id).exists():
@@ -253,7 +276,7 @@ class EventLogisticsDetailView(APIView):
         return Response(ser.data)
 
     def delete(self, request, event_id, item_id):
-        event = get_object_or_404(Event, pk=event_id)
+        event = get_object_or_404(_scoped_events_queryset(request.user), pk=event_id)
         if event.status == Event.Status.CANCELLED:
             raise ConflictError("الفعالية ملغاة وتجهيزاتها مقفولة.")
         item = get_object_or_404(EventLogisticsItem, pk=item_id, event=event)

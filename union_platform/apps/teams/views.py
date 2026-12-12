@@ -33,9 +33,24 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         user = getattr(self.request, "user", None)
-        if user and getattr(user, "is_president_level", False) and self.request.query_params.get("include_inactive") == "true":
-            return qs
-        return qs.filter(is_active=True)
+        if not user or not getattr(user, "is_authenticated", False):
+            return qs.none()
+        if getattr(user, "is_superuser", False) or getattr(user, "is_president_level", False):
+            if self.request.query_params.get("include_inactive") == "true":
+                return qs
+            return qs.filter(is_active=True)
+        if getattr(user, "role", None) in {User.Role.VICE_PRESIDENT, User.Role.HEAD_HR}:
+            return qs.filter(is_active=True)
+        if getattr(user, "role", None) == User.Role.HR_MONITOR:
+            monitored_ids = list(
+                HRAssignment.objects.filter(hr_user=user, is_active=True).values_list(
+                    "monitored_team_id", flat=True
+                )
+            )
+            return qs.filter(is_active=True, pk__in=monitored_ids)
+        if getattr(user, "team_id", None):
+            return qs.filter(is_active=True, pk=user.team_id)
+        return qs.none()
 
     @action(detail=True, methods=["get"])
     def roster(self, request, pk=None):
@@ -207,7 +222,7 @@ class TeamViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
             is_monitored = HRAssignment.objects.filter(
                 hr_user=user, monitored_team=team, is_active=True
             ).exists()
-            if not is_monitored and user.team_id != team.id:
+            if not is_monitored:
                 raise Http404()
 
         can_view_private = user.is_president_level or user.role in {

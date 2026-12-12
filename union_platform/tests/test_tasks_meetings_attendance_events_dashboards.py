@@ -151,8 +151,9 @@ def test_events_announcements_and_dashboards(users, teams, auth_client):
     assert ev_res.status_code == 201
     ev_id = ev_res.data["id"]
 
-    # Non-responsible Head cannot add checklist item
-    assert head_pr.post(f"/api/v1/events/{ev_id}/checklist", {"title": "Hack", "team": str(teams["PR"].id)}, format="json").status_code == 400
+    # Non-responsible Head cannot see or add checklist item to Dev-only event
+    assert head_pr.post(f"/api/v1/events/{ev_id}/checklist", {"title": "Hack", "team": str(teams["PR"].id)}, format="json").status_code == 404
+    assert head_dev.post(f"/api/v1/events/{ev_id}/checklist", {"title": "Hack", "team": str(teams["PR"].id)}, format="json").status_code == 400
     assert head_dev.post(f"/api/v1/events/{ev_id}/checklist", {"title": "Setup CTF"}, format="json").status_code == 201
 
     # Member sees event without budget

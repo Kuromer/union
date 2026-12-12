@@ -243,8 +243,8 @@ class Command(BaseCommand):
             name="نوفمبر 2026",
             defaults={"start_date": date(2026, 11, 1), "end_date": date(2026, 11, 30), "status": ScoringPeriod.Status.OPEN, "created_by": president},
         )
-        hr_c1, _ = Criterion.objects.get_or_create(name="الالتزام بالحضور", kind=Criterion.Kind.HR, defaults={"max_points": Decimal("30.00"), "created_by": president})
-        hr_c2, _ = Criterion.objects.get_or_create(name="التعاون والسلوك", kind=Criterion.Kind.HR, defaults={"max_points": Decimal("30.00"), "created_by": president})
+        hr_c1, _ = Criterion.objects.get_or_create(name="الالتزام بالحضور", kind=Criterion.Kind.HR, defaults={"max_points": Decimal("10.00"), "created_by": president})
+        hr_c2, _ = Criterion.objects.get_or_create(name="التعاون والسلوك", kind=Criterion.Kind.HR, defaults={"max_points": Decimal("10.00"), "created_by": president})
         hd_c1, _ = Criterion.objects.get_or_create(name="جودة تنفيذ المهام", kind=Criterion.Kind.HEAD, defaults={"max_points": Decimal("25.00"), "created_by": president})
         hd_c2, _ = Criterion.objects.get_or_create(name="الالتزام بالديدلاين", kind=Criterion.Kind.HEAD, defaults={"max_points": Decimal("15.00"), "created_by": president})
 
@@ -253,9 +253,9 @@ class Command(BaseCommand):
             head = data["head"]
             for idx, m in enumerate(data["members"]):
                 if not HRScore.objects.filter(period=closed_period, member=m).exists():
-                    hrs = HRScore.objects.create(period=closed_period, member=m, monitor=mon, total=Decimal("52.00") - idx * 3, note="أداء جيد", created_by=mon)
-                    HRScoreItem.objects.create(hr_score=hrs, criterion=hr_c1, points=Decimal("27.00") - idx * 2, created_by=mon)
-                    HRScoreItem.objects.create(hr_score=hrs, criterion=hr_c2, points=Decimal("25.00") - idx, created_by=mon)
+                    hrs = HRScore.objects.create(period=closed_period, member=m, monitor=mon, total=Decimal("18.00") - idx, note="أداء جيد", created_by=mon)
+                    HRScoreItem.objects.create(hr_score=hrs, criterion=hr_c1, points=Decimal("9.00"), created_by=mon)
+                    HRScoreItem.objects.create(hr_score=hrs, criterion=hr_c2, points=Decimal("9.00") - idx, created_by=mon)
                 if head.role in {User.Role.HEAD, User.Role.CONSULTANT} and not HeadScore.objects.filter(period=closed_period, member=m).exists():
                     hds = HeadScore.objects.create(period=closed_period, member=m, head=head, total=Decimal("36.00") - idx * 2, status=HeadScore.Status.SUBMITTED, submitted_at=now - timedelta(days=16), created_by=head)
                     HeadScoreItem.objects.create(head_score=hds, criterion=hd_c1, points=Decimal("23.00") - idx, created_by=head)
